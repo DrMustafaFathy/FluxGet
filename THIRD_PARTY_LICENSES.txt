@@ -1,0 +1,49 @@
+FluxGet — Third-Party Software & License Notices
+===============================================
+
+FluxGet distributes and invokes third-party binaries and open-source packages.
+This document summarizes the applicable licenses and source repositories for
+the bundled external tools.
+
+1. FFmpeg (ffmpeg.exe)
+----------------------
+- License: GNU General Public License (GPL) v2.0 or later / v3.0
+  (FFmpeg win64 GPL build from yt-dlp/FFmpeg-Builds)
+- Source Code Repositories:
+  * Upstream FFmpeg: https://github.com/FFmpeg/FFmpeg
+  * Windows GPL Build Scripts & Patches: https://github.com/yt-dlp/FFmpeg-Builds
+- Notice: FFmpeg is free software; you can redistribute it and/or modify it
+  under the terms of the GNU General Public License as published by the Free
+  Software Foundation (either version 2 of the License, or at your option any
+  later version, or version 3 for components built under GPLv3). Corresponding
+  source code is available from the repositories listed above.
+
+2. aria2 (aria2c.exe)
+---------------------
+- License: GNU General Public License (GPL) v2.0 or later (with OpenSSL
+  linking exception)
+- Source Code Repository:
+  * Upstream aria2: https://github.com/aria2/aria2
+- Notice: aria2 is free software; you can redistribute it and/or modify it
+  under the terms of the GNU General Public License as published by the Free
+  Software Foundation, version 2 or any later version. Corresponding source
+  code is available at the repository listed above.
+
+3. yt-dlp (yt-dlp.exe)
+----------------------
+- License: The Unlicense (Public Domain dedication)
+- Source Code Repository:
+  * https://github.com/yt-dlp/yt-dlp
+
+4. Deno (deno.exe)
+------------------
+- License: MIT License
+- Source Code Repository:
+  * https://github.com/denoland/deno
+
+5. Bundled Web Fonts & Frontend Libraries
+-----------------------------------------
+- Plus Jakarta Sans, IBM Plex Sans Arabic, JetBrains Mono (SIL Open Font
+  License 1.1 via Fontsource): https://github.com/fontsource/fontsource
+- Lucide Icons (ISC License): https://github.com/lucide-icons/lucide
+- Tauri v2 (Apache-2.0 / MIT): https://github.com/tauri-apps/tauri

@@ -1,0 +1,382 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: "Plus Jakarta Sans", "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    color-scheme: light;
+    --mx-backdrop: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 55%, #eef2ff 100%);
+  }
+
+  .dark {
+    color-scheme: dark;
+    --mx-backdrop: #111113;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans);
+    overflow: hidden;
+  }
+
+  /* Tauri transparent window outer shell stays transparent so rounded corners & frameless rail edges stay clean */
+  body.tauri-glass,
+  html:has(body.tauri-glass),
+  body.tauri-glass #root {
+    background: transparent !important;
+  }
+
+  html.popup-transparent,
+  body.popup-transparent,
+  body.popup-transparent #root {
+    background: transparent !important;
+    width: 100%;
+    height: 100%;
+    min-width: 0 !important;
+    min-height: 0 !important;
+  }
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.32);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.54);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.fl-telemetry-scroll {
+  scrollbar-gutter: stable;
+}
+
+.fl-telemetry-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.fl-telemetry-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.fl-telemetry-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 2px;
+}
+
+/* ===== Unified 60-30-10 Glassmorphic Tokens (Light & Dark) ===== */
+:root {
+  --fl-bg: rgba(248, 250, 252, 0.86);
+  --fl-modal: rgba(255, 255, 255, 0.92);
+  --fl-nav: rgba(241, 245, 249, 0.78);
+  --fl-card: rgba(255, 255, 255, 0.78);
+  --fl-card-hover: rgba(255, 255, 255, 0.95);
+  --fl-input: rgba(255, 255, 255, 0.92);
+  --fl-recessed: #f1f5f9;
+  --fl-stroke: rgba(15, 23, 42, 0.08);
+  --fl-stroke-strong: rgba(15, 23, 42, 0.14);
+  --fl-glass-rim: rgba(255, 255, 255, 0.82);
+  --fl-text: #0f172a;
+  --fl-sub: #475569;
+  --fl-accent: #6366f1;
+  --fl-accent-hover: #4f46e5;
+  --fl-accent-soft: rgba(99, 102, 241, 0.13);
+}
+
+.dark {
+  --fl-bg: #111113;
+  --fl-modal: #18181B;
+  --fl-nav: #111113;
+  --fl-card: #18181B;
+  --fl-card-hover: #1F1F23;
+  --fl-input: #111113;
+  --fl-recessed: #111113;
+  --fl-stroke: #27272A;
+  --fl-stroke-strong: rgba(255, 255, 255, 0.14);
+  --fl-glass-rim: rgba(255, 255, 255, 0.08);
+  --fl-text: #F4F4F5;
+  --fl-sub: #A1A1AA;
+  --fl-accent: #6366F1;
+  --fl-accent-hover: #5B5CE6;
+  --fl-accent-soft: rgba(99, 102, 241, 0.16);
+}
+
+@layer components {
+  .fl-root {
+    background: var(--fl-bg);
+    color: var(--fl-text);
+    font-family: "Plus Jakarta Sans", "IBM Plex Sans Arabic", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  }
+
+  .fl-acrylic {
+    backdrop-filter: blur(22px) saturate(165%);
+    -webkit-backdrop-filter: blur(22px) saturate(165%);
+  }
+
+  .fl-glass-shell {
+    box-shadow: none;
+  }
+
+  .fl-glass-card {
+    background: var(--fl-card);
+    border: 1px solid var(--fl-stroke);
+  }
+
+  .fl-glass-modal {
+    background: var(--fl-modal);
+    border: 1px solid var(--fl-stroke-strong);
+    backdrop-filter: blur(24px) saturate(170%);
+    -webkit-backdrop-filter: blur(24px) saturate(170%);
+    box-shadow: 0 20px 40px -12px rgba(0, 0, 0, 0.36);
+  }
+
+  .fl-recessed {
+    background: var(--fl-recessed);
+    border: 1px solid var(--fl-stroke);
+  }
+
+  .fl-brand-primary {
+    background: var(--fl-accent);
+    color: #ffffff;
+  }
+
+  .fl-brand-primary:hover {
+    background: var(--fl-accent-hover);
+  }
+
+  .mx-nav-surface {
+    background-color: transparent;
+    background-image: linear-gradient(var(--fl-nav), var(--fl-nav)), var(--mx-backdrop);
+    background-repeat: no-repeat;
+  }
+
+  .mx-main-surface {
+    background-color: transparent;
+    background-image: linear-gradient(var(--fl-bg), var(--fl-bg)), var(--mx-backdrop);
+    background-repeat: no-repeat;
+  }
+
+  .dark .mx-nav-surface,
+  .dark .mx-main-surface {
+    background-color: #111113;
+    background-image: none;
+  }
+
+  .fl-telemetry-layer {
+    will-change: transform, opacity;
+    transform: translateZ(0);
+    backface-visibility: hidden;
+  }
+}
+
+.fl-focus:focus-visible {
+  outline: 2px solid var(--fl-accent);
+  outline-offset: 2px;
+}
+
+.fl-range-input {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+.fl-range-input::-webkit-slider-runnable-track {
+  height: 6px;
+  background: transparent;
+}
+
+.fl-range-input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+}
+
+.fl-range-input::-moz-range-track {
+  height: 6px;
+  background: transparent;
+}
+
+.fl-range-input::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: none;
+  background: transparent;
+}
+
+/* ===== FluxGet Glassmorphic Palette ===== */
+.mx-root {
+  --mx-rail: rgba(238, 242, 249, 0.94);
+  --fl-bg: rgba(248, 250, 252, 0.86);
+  --fl-modal: rgba(255, 255, 255, 0.92);
+  --fl-nav: rgba(241, 245, 249, 0.78);
+  --fl-card: rgba(255, 255, 255, 0.78);
+  --fl-card-hover: rgba(255, 255, 255, 0.95);
+  --fl-input: rgba(255, 255, 255, 0.92);
+  --fl-recessed: #f1f5f9;
+  --fl-stroke: rgba(15, 23, 42, 0.08);
+  --fl-stroke-strong: rgba(15, 23, 42, 0.14);
+  --fl-glass-rim: rgba(255, 255, 255, 0.82);
+  --fl-text: #0f172a;
+  --fl-sub: #475569;
+  --fl-accent: #6366f1;
+  --fl-accent-hover: #4f46e5;
+  --fl-accent-soft: rgba(99, 102, 241, 0.13);
+}
+
+.dark .mx-root {
+  --mx-rail: #111113;
+  --fl-bg: #111113;
+  --fl-modal: #18181B;
+  --fl-nav: #111113;
+  --fl-card: #18181B;
+  --fl-card-hover: #1F1F23;
+  --fl-input: #111113;
+  --fl-recessed: #111113;
+  --fl-stroke: #27272A;
+  --fl-stroke-strong: rgba(255, 255, 255, 0.14);
+  --fl-glass-rim: rgba(255, 255, 255, 0.08);
+  --fl-text: #F4F4F5;
+  --fl-sub: #A1A1AA;
+  --fl-accent: #6366F1;
+  --fl-accent-hover: #5B5CE6;
+  --fl-accent-soft: rgba(99, 102, 241, 0.16);
+}
+
+/* ===== Opaque Mini-Window & Minimized Pill Surfaces (No Transparent Window Bleed) ===== */
+.fl-mini-surface {
+  --fl-bg: #f8fafc;
+  --fl-modal: #ffffff;
+  --fl-nav: #f1f5f9;
+  --fl-card: #f1f5f9;
+  --fl-card-hover: #e2e8f0;
+  --fl-input: #ffffff;
+  --fl-recessed: #f1f5f9;
+  --fl-stroke: #e2e8f0;
+  --fl-stroke-strong: #cbd5e1;
+  --fl-glass-rim: rgba(255, 255, 255, 0.92);
+  --fl-text: #0f172a;
+  --fl-sub: #475569;
+  --fl-accent: #6366f1;
+  --fl-accent-hover: #4f46e5;
+  --fl-accent-soft: #eef2ff;
+  background-color: #ffffff;
+  color: #0f172a;
+}
+
+.dark .fl-mini-surface {
+  --fl-bg: #111113;
+  --fl-modal: #18181B;
+  --fl-nav: #111113;
+  --fl-card: #18181B;
+  --fl-card-hover: #1F1F23;
+  --fl-input: #111113;
+  --fl-recessed: #111113;
+  --fl-stroke: #27272A;
+  --fl-stroke-strong: rgba(255, 255, 255, 0.14);
+  --fl-glass-rim: rgba(255, 255, 255, 0.06);
+  --fl-text: #F4F4F5;
+  --fl-sub: #A1A1AA;
+  --fl-accent: #6366F1;
+  --fl-accent-hover: #5B5CE6;
+  --fl-accent-soft: rgba(99, 102, 241, 0.16);
+  background-color: #18181B;
+  color: #F4F4F5;
+}
+
+/* ===== 100% Solid Opaque Telemetry Surface (Zero Underlying Bleed) ===== */
+.fl-telemetry-surface {
+  --fl-bg: #ffffff;
+  --fl-modal: #ffffff;
+  --fl-nav: #f8fafc;
+  --fl-card: #f8fafc;
+  --fl-card-hover: #f1f5f9;
+  --fl-input: #ffffff;
+  --fl-recessed: #f1f5f9;
+  --fl-stroke: #e2e8f0;
+  --fl-stroke-strong: #cbd5e1;
+  --fl-text: #0f172a;
+  --fl-sub: #475569;
+  --fl-accent: #6366f1;
+  --fl-accent-hover: #4f46e5;
+  --fl-accent-soft: #eef2ff;
+  background-color: #ffffff;
+  color: #0f172a;
+}
+
+.dark .fl-telemetry-surface {
+  --fl-bg: #111113;
+  --fl-modal: #18181B;
+  --fl-nav: #111113;
+  --fl-card: #18181B;
+  --fl-card-hover: #1F1F23;
+  --fl-input: #111113;
+  --fl-recessed: #111113;
+  --fl-stroke: #27272A;
+  --fl-stroke-strong: rgba(255, 255, 255, 0.14);
+  --fl-text: #F4F4F5;
+  --fl-sub: #A1A1AA;
+  --fl-accent: #6366F1;
+  --fl-accent-hover: #5B5CE6;
+  --fl-accent-soft: rgba(99, 102, 241, 0.16);
+  background-color: #18181B;
+  color: #F4F4F5;
+}
+
+@keyframes mx-progress-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.mx-shimmer {
+  animation: mx-progress-shimmer 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+

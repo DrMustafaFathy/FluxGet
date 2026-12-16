@@ -1,0 +1,235 @@
+name: Build FluxGet Windows Installer + Browser Extension
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6.0.3
+        with:
+          # Resolve the branch or tag selected for this run instead of pinning
+          # checkout to a potentially stale event SHA (for example after a force-push).
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+
+      - name: Setup Rust Toolchain (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            src-tauri/installer
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Node.js dependencies
+        shell: pwsh
+        run: |
+          Remove-Item -Path "node_modules" -Recurse -Force -ErrorAction SilentlyContinue
+          if (Test-Path "package-lock.json") {
+            npm ci --include=optional --no-audit --no-fund
+          } else {
+            Write-Warning "package-lock.json not found; falling back to npm install"
+            npm install --include=optional --no-audit --no-fund
+          }
+
+      - name: Generate Tauri & Extension PNG Icons from SVG
+        shell: pwsh
+        run: |
+          $iconWork = Join-Path $env:RUNNER_TEMP "fluxget-icon"
+          New-Item -ItemType Directory -Force -Path $iconWork | Out-Null
+          New-Item -ItemType Directory -Force -Path "src-tauri/icons" | Out-Null
+          New-Item -ItemType Directory -Force -Path "browser-extension/icons" | Out-Null
+          $srcSvg = (Resolve-Path "public/favicon.svg").Path
+          $extDir = (Resolve-Path "browser-extension/icons").Path
+          $outPng = Join-Path $iconWork "icon-1024.png"
+          Push-Location $iconWork
+          npm init -y | Out-Null
+          npm install sharp | Out-Null
+          node -e "const path = require('path'); const sharp = require('sharp'); (async () => { const src = process.argv[1]; await sharp(src).resize(1024, 1024).png().toFile(process.argv[2]); for (const s of [16, 32, 48, 128]) { await sharp(src).resize(s, s).png().toFile(path.join(process.argv[3], 'icon-' + s + '.png')); } console.log('Generated Tauri and extension icons'); })().catch((e) => { console.error(e); process.exit(1); });" "$srcSvg" "$outPng" "$extDir"
+          Pop-Location
+          npx tauri icon "$outPng" -o "src-tauri/icons"
+
+      - name: Bundle pinned yt-dlp.exe, ffmpeg.exe, deno.exe, aria2c.exe & Browser Extension into src-tauri/resources
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $binDir = "src-tauri/resources/bin"
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+
+          function Verify-FileSha256 {
+            param(
+              [string]$Path,
+              [string]$ExpectedSha256,
+              [string]$Label
+            )
+            $actual = (Get-FileHash -Path $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+            $expected = $ExpectedSha256.ToLowerInvariant()
+            if ($actual -ne $expected) {
+              throw "SHA256 verification failed for $Label ($Path). Expected: $expected, Actual: $actual"
+            }
+            Write-Host "SHA256 verified for ${Label}: $actual"
+          }
+
+          $ytDlpVersion = "2026.12.06"
+          $ytDlpSha256 = "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5"
+          Write-Host "Downloading yt-dlp.exe ($ytDlpVersion)..."
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/download/$ytDlpVersion/yt-dlp.exe" -OutFile "$binDir/yt-dlp.exe"
+          Verify-FileSha256 -Path "$binDir/yt-dlp.exe" -ExpectedSha256 $ytDlpSha256 -Label "yt-dlp.exe"
+
+          $ffmpegTag = "autobuild-2026-12-05-21-57"
+          $ffmpegAsset = "ffmpeg-N-129585-g292e7e1b8f-win64-gpl.zip"
+          $ffmpegSha256 = "331d284468d55c3646972098b2d4807655547202f6941391ca5c5c15163ddc4f"
+          Write-Host "Downloading FFmpeg win64 GPL build ($ffmpegTag)..."
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/$ffmpegTag/$ffmpegAsset" -OutFile "ffmpeg.zip"
+          Verify-FileSha256 -Path "ffmpeg.zip" -ExpectedSha256 $ffmpegSha256 -Label $ffmpegAsset
+          Expand-Archive -Path "ffmpeg.zip" -DestinationPath "ffmpeg-tmp" -Force
+          $ffmpegExe = Get-ChildItem -Path "ffmpeg-tmp" -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
+          if (-not $ffmpegExe) { throw "ffmpeg.exe not found inside archive" }
+          Copy-Item -Path $ffmpegExe.FullName -Destination "$binDir/ffmpeg.exe" -Force
+          Remove-Item -Path "ffmpeg.zip", "ffmpeg-tmp" -Recurse -Force
+
+          $denoVersion = "v2.9.8"
+          $denoSha256 = "cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf"
+          Write-Host "Downloading Deno ($denoVersion)..."
+          Invoke-WebRequest -Uri "https://github.com/denoland/deno/releases/download/$denoVersion/deno-x86_64-pc-windows-msvc.zip" -OutFile "deno.zip"
+          Verify-FileSha256 -Path "deno.zip" -ExpectedSha256 $denoSha256 -Label "deno-x86_64-pc-windows-msvc.zip"
+          Expand-Archive -Path "deno.zip" -DestinationPath "deno-tmp" -Force
+          $denoExe = Get-ChildItem -Path "deno-tmp" -Filter "deno.exe" -Recurse | Select-Object -First 1
+          if (-not $denoExe) { throw "deno.exe not found inside archive" }
+          Copy-Item -Path $denoExe.FullName -Destination "$binDir/deno.exe" -Force
+          Remove-Item -Path "deno.zip", "deno-tmp" -Recurse -Force
+
+          $aria2Tag = "release-1.37.0"
+          $aria2Asset = "aria2-1.37.0-win-64bit-build1.zip"
+          $aria2Sha256 = "67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288"
+          Write-Host "Downloading aria2c.exe ($aria2Tag)..."
+          Invoke-WebRequest -Uri "https://github.com/aria2/aria2/releases/download/$aria2Tag/$aria2Asset" -OutFile "aria2.zip"
+          Verify-FileSha256 -Path "aria2.zip" -ExpectedSha256 $aria2Sha256 -Label $aria2Asset
+          Expand-Archive -Path "aria2.zip" -DestinationPath "aria2-tmp" -Force
+          $ariaExe = Get-ChildItem -Path "aria2-tmp" -Filter "aria2c.exe" -Recurse | Select-Object -First 1
+          if (-not $ariaExe) { throw "aria2c.exe not found inside archive" }
+          Copy-Item -Path $ariaExe.FullName -Destination "$binDir/aria2c.exe" -Force
+          Remove-Item -Path "aria2.zip", "aria2-tmp" -Recurse -Force
+
+          Remove-Item -Path "src-tauri/resources/browser-extension" -Recurse -Force -ErrorAction SilentlyContinue
+          Copy-Item -Path "browser-extension" -Destination "src-tauri/resources/browser-extension" -Recurse -Force
+          Get-ChildItem $binDir
+
+      - name: Build FluxGet app binary (Tauri v2, no NSIS bundle)
+        shell: pwsh
+        run: |
+          # --no-bundle = compile the app (and build the frontend into dist/) but do NOT create
+          # the NSIS/MSI installer. FluxGet is shipped ONLY through the custom branded
+          # installer (src-tauri/installer) that is built in the next steps.
+          if (Test-Path "src-tauri/Cargo.lock") {
+            npx tauri build --no-bundle -- --locked
+          } else {
+            Write-Warning "src-tauri/Cargo.lock not found; building without --locked"
+            npx tauri build --no-bundle
+          }
+          if (-not (Test-Path "src-tauri/target/release/fluxget.exe")) { throw "fluxget.exe was not produced" }
+          if (-not (Test-Path "dist/index.html")) { throw "Frontend dist/ was not built" }
+
+      - name: Read FluxGet Version
+        id: meta
+        shell: pwsh
+        run: |
+          $cfg = Get-Content -Raw "src-tauri/tauri.conf.json" | ConvertFrom-Json
+          echo "version=$($cfg.version)" >> $env:GITHUB_OUTPUT
+
+      - name: Package Browser Extension & Build Custom Branded FluxGet Setup EXE
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          Compress-Archive -Path "browser-extension/*" -DestinationPath "FluxGet-Browser-Extension.zip" -Force
+
+          $sfxWork = Join-Path $env:RUNNER_TEMP "fluxget-sfx-stage"
+          $sfxZip = Join-Path $env:RUNNER_TEMP "fluxget-sfx-payload.zip"
+          Remove-Item -Path $sfxWork, $sfxZip -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $sfxWork | Out-Null
+
+          Copy-Item -Path "src-tauri/target/release/fluxget.exe" -Destination "$sfxWork/FluxGet.exe" -Force
+          Get-ChildItem -Path "src-tauri/target/release" -Filter "*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination $sfxWork -Force
+          }
+          Copy-Item -Path "src-tauri/resources" -Destination "$sfxWork/resources" -Recurse -Force
+          if (Test-Path "THIRD_PARTY_LICENSES.txt") {
+            Copy-Item -Path "THIRD_PARTY_LICENSES.txt" -Destination "$sfxWork/THIRD_PARTY_LICENSES.txt" -Force
+          }
+          Compress-Archive -Path "$sfxWork/*" -DestinationPath $sfxZip -Force
+
+          New-Item -ItemType Directory -Force -Path "src-tauri/installer/icons" | Out-Null
+          Copy-Item -Path "src-tauri/icons/*" -Destination "src-tauri/installer/icons" -Recurse -Force
+
+          # The installer embeds ../../dist (its updated custom UI = index.html?installer=1).
+          # Clean only the fluxget-setup crate so it re-embeds fresh dist/ while keeping cached deps.
+          cargo clean --manifest-path "src-tauri/installer/Cargo.toml" -p fluxget-setup
+          if (Test-Path "src-tauri/installer/Cargo.lock") {
+            cargo build --release --locked --manifest-path "src-tauri/installer/Cargo.toml"
+          } else {
+            Write-Warning "src-tauri/installer/Cargo.lock not found; building without --locked"
+            cargo build --release --manifest-path "src-tauri/installer/Cargo.toml"
+          }
+
+          $stubExe = (Resolve-Path "src-tauri/installer/target/release/fluxget-setup.exe").Path
+          $outSetup = Join-Path (Get-Location).Path "FluxGet-Setup-v$ver-win64.exe"
+
+          $zipLen = [uint64](Get-Item $sfxZip).Length
+          $lenBytes = [BitConverter]::GetBytes($zipLen)
+          $magicBytes = [System.Text.Encoding]::ASCII.GetBytes("FXGTPKG1")
+
+          $outStream = [System.IO.File]::Create($outSetup)
+          try {
+            $stubStream = [System.IO.File]::OpenRead($stubExe)
+            try { $stubStream.CopyTo($outStream) } finally { $stubStream.Dispose() }
+
+            $zipStream = [System.IO.File]::OpenRead($sfxZip)
+            try { $zipStream.CopyTo($outStream) } finally { $zipStream.Dispose() }
+
+            $outStream.Write($lenBytes, 0, $lenBytes.Length)
+            $outStream.Write($magicBytes, 0, $magicBytes.Length)
+          } finally {
+            $outStream.Dispose()
+          }
+          Remove-Item -Path $sfxWork, $sfxZip -Recurse -Force -ErrorAction SilentlyContinue
+          Get-Item $outSetup
+
+      - name: Upload Build to Dev Release
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: dev-build
+          name: FluxGet Latest Dev Build
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: |
+            FluxGet-Setup-v${{ steps.meta.outputs.version }}-win64.exe
+            FluxGet-Browser-Extension.zip
+
+      - name: Create GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          name: FluxGet v${{ steps.meta.outputs.version }}
+          generate_release_notes: true
+          files: |
+            FluxGet-Setup-v${{ steps.meta.outputs.version }}-win64.exe
+            FluxGet-Browser-Extension.zip

@@ -1,0 +1,8 @@
+{
+  "name": "Remix FluxGet",
+  "description": "Imported from GitHub: mosalah15/FluxGet",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,23 @@
+# FluxGet core adult-domain blocklist seed
+pornhub.com
+phncdn.com
+xvideos.com
+xvideos-cdn.com
+xnxx.com
+xnxx-cdn.com
+xhamster.com
+xhcdn.com
+redtube.com
+youporn.com
+spankbang.com
+eporner.com
+chaturbate.com
+stripchat.com
+bongacams.com
+cam4.com
+onlyfans.com
+fansly.com
+redgifs.com
+rule34.xxx
+nhentai.net
+hanime.tv

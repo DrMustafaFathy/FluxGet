@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>FluxGet Companion</title>
+    <style>
+      body { font-family: system-ui, sans-serif; width: 290px; margin: 0; padding: 14px; background: #15161f; color: #ececf4; }
+      h1 { font-size: 14px; margin: 0; }
+      .brand { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+      .row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; font-size: 12px; }
+      button { width: 100%; padding: 8px 10px; border-radius: 6px; border: 1px solid #2b2d3c; background: #1e202c; color: #ececf4; cursor: pointer; font-size: 12px; margin-top: 6px; }
+      button.primary { background: #5b5bd6; border-color: #5b5bd6; }
+      .ok { color: #34d399; }
+      .off { color: #f87171; }
+    </style>
+  </head>
+  <body>
+    <div class="brand">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <defs>
+          <linearGradient id="fg-bg" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#6366F1" />
+            <stop offset="100%" stop-color="#4F46E5" />
+          </linearGradient>
+        </defs>
+        <rect width="24" height="24" rx="5.5" fill="url(#fg-bg)" />
+        <path d="M6.2 8.3C6.2 6.81 7.41 5.6 8.9 5.6H16.4C16.4 7.35 15.05 8.4 13.2 8.4H9.1C7.6 8.4 6.65 9.15 6.2 10.5V8.3Z" fill="#F8FAFC" />
+        <path d="M6.2 12.2C6.2 10.8 7.35 9.8 8.8 9.8H13.1C13.1 11.4 11.9 12.4 10.3 12.4H8.9V15.2C8.9 16.85 7.75 17.9 6.2 18.2V12.2Z" fill="#F8FAFC" />
+        <path d="M13.4 11.6H16V15H17.8L14.7 18.2L11.6 15H13.4V11.6Z" fill="#22D3EE" />
+      </svg>
+      <h1>FluxGet Companion</h1>
+    </div>
+    <div class="row">
+      <span id="bridge-endpoint">127.0.0.1:45820/download</span>
+      <span id="ws-status" class="off">Checking...</span>
+    </div>
+    <button id="toggle-pause" class="primary">Pause Interception</button>
+    <button id="exclude-site">Exclude Current Site</button>
+    <script src="popup.js"></script>
+  </body>
+</html>

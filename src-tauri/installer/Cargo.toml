@@ -1,0 +1,25 @@
+[package]
+name = "fluxget-setup"
+version = "1.0.0"
+description = "FluxGet Smart Installer & Updater"
+authors = ["FluxGet"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rfd = "0.15"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+window-vibrancy = "0.8"
+
+[profile.release]
+panic = "abort"
+lto = "thin"
+opt-level = "s"
+strip = true

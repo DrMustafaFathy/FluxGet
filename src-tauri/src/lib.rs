@@ -151,6 +151,7 @@ fn bridge_get_status(state: TauriState<'_, Arc<AppState>>) -> Value {
         "bridgePort": if port > 0 { port } else { BRIDGE_PORT_START },
         "extensionConnected": state.is_extension_connected(),
         "extensionEverConnected": state.extension_ever_connected.load(Ordering::Relaxed),
+        "connectedBrowsers": state.get_connected_browsers(),
     })
 }
 
@@ -983,16 +984,45 @@ fn chromium_pref_has_fluxget(pref_path: &Path) -> bool {
     if !raw.contains("fnjdkdlomcibgjgomifipnhghfeohblf") {
         return false;
     }
-    if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-        if let Some(ext) = val
-            .get("extensions")
-            .and_then(|e| e.get("settings"))
-            .and_then(|s| s.get("fnjdkdlomcibgjgomifipnhghfeohblf"))
-        {
-            return ext.is_object();
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    let Some(ext) = val
+        .get("extensions")
+        .and_then(|e| e.get("settings"))
+        .and_then(|s| s.get("fnjdkdlomcibgjgomifipnhghfeohblf"))
+        .and_then(|v| v.as_object())
+    else {
+        return false;
+    };
+
+    // Only treat as installed when explicitly enabled (state == 1) without disable reasons
+    let state_val = ext.get("state").and_then(|v| v.as_i64());
+    if state_val != Some(1) {
+        return false;
+    }
+    let has_disable_reasons = match ext.get("disable_reasons") {
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(0) > 0,
+        Some(Value::Array(arr)) => !arr.is_empty(),
+        _ => false,
+    };
+    if has_disable_reasons {
+        return false;
+    }
+
+    let has_manifest = ext.get("manifest").and_then(|v| v.as_object()).is_some();
+    let path_str = ext
+        .get("path")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(p) = path_str {
+        if !Path::new(p).is_dir() {
+            return false;
         }
     }
-    true
+
+    has_manifest || path_str.is_some()
 }
 
 #[cfg(target_os = "windows")]
@@ -1175,8 +1205,8 @@ fn app_detect_browsers(app: AppHandle) -> Value {
 
 fn open_or_update_ext_helper_window(app: &AppHandle, browser_id: &str) -> Result<(), String> {
     let url_str = format!("index.html?popup=ext-helper&browser={}", browser_id);
-    let win_w_dp = 396.0_f64;
-    let win_h_dp = 318.0_f64;
+    let win_w_dp = 404.0_f64;
+    let win_h_dp = 336.0_f64;
 
     let mon_opt = resolve_default_popup_monitor(app, None);
     let coords_opt = monitor_work_area_rect(mon_opt.as_ref()).map(|(wa_x, wa_y, wa_w, wa_h, sf)| {

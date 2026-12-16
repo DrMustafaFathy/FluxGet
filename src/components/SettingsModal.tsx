@@ -566,9 +566,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, []);
 
   useEffect(() => {
-    if (isOpen && tab === "websocket") {
+    if (!isOpen || tab !== "websocket") return;
+    void refreshDetectedBrowsers();
+    const onFocus = () => {
       void refreshDetectedBrowsers();
-    }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
   }, [isOpen, tab, refreshDetectedBrowsers]);
 
   useEffect(() => {

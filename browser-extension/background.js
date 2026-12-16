@@ -163,6 +163,27 @@ const FluxGetBridge = (() => {
     return discoveryPromise;
   }
 
+  function detectBrowserId() {
+    try {
+      const brands = navigator.userAgentData?.brands || [];
+      const brandNames = brands.map((b) => String(b.brand || "").toLowerCase());
+      if (brandNames.some((b) => b.includes("brave"))) return "brave";
+      if (brandNames.some((b) => b.includes("edge"))) return "edge";
+      if (brandNames.some((b) => b.includes("opera"))) return "opera";
+      if (brandNames.some((b) => b.includes("vivaldi"))) return "vivaldi";
+      const ua = (navigator.userAgent || "").toLowerCase();
+      if (ua.includes("firefox/")) return "firefox";
+      if (ua.includes("edg/")) return "edge";
+      if (ua.includes("opr/") || ua.includes("opera")) return "opera";
+      if (ua.includes("vivaldi")) return "vivaldi";
+      if (brandNames.some((b) => b.includes("google chrome"))) return "chrome";
+      if (ua.includes("chrome/")) return "chrome";
+    } catch {
+      // ignore UA detection errors
+    }
+    return "";
+  }
+
   async function fetchOnce(port, token, path, options = {}) {
     const { timeoutMs, signal: callerSignal, headers: callerHeaders, ...rest } = options;
     const ctrl = new AbortController();
@@ -180,6 +201,8 @@ const FluxGetBridge = (() => {
       timer = setTimeout(() => ctrl.abort(new DOMException("Timed out", "TimeoutError")), timeoutMs);
     }
 
+    const browserId = detectBrowserId();
+
     try {
       return await fetch(`http://127.0.0.1:${port}${path}`, {
         ...rest,
@@ -187,6 +210,7 @@ const FluxGetBridge = (() => {
         headers: {
           ...(callerHeaders || {}),
           "X-FluxGet-Token": token,
+          ...(browserId ? { "X-FluxGet-Browser": browserId } : {}),
         },
         signal: ctrl.signal,
       });

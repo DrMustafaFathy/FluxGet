@@ -25,6 +25,12 @@ export const ExtensionHelperPopup: React.FC = () => {
   const [extensionDir, setExtensionDir] = useState("");
   const [connected, setConnected] = useState(false);
   const [copiedJustNow, setCopiedJustNow] = useState(false);
+
+  const browserIdRef = useRef(browserId);
+  browserIdRef.current = browserId;
+  const baselineReadyRef = useRef(false);
+  const baselineInstalledRef = useRef(false);
+  const baselineConnectedRef = useRef(false);
   const closeTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
@@ -56,13 +62,64 @@ export const ExtensionHelperPopup: React.FC = () => {
     let active = true;
     let unlistenBrowser: (() => void) | null = null;
 
-    const handleConnected = (isConn?: boolean) => {
-      if (!active || !isConn) return;
+    const clearPendingClose = () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    };
+
+    const triggerConnectedSuccess = () => {
+      if (!active) return;
       setConnected(true);
       if (closeTimerRef.current === null) {
         closeTimerRef.current = window.setTimeout(() => {
           void window.fluxRealm?.closeExtensionHelper?.().catch(() => {});
-        }, 1500);
+        }, 1800);
+      }
+    };
+
+    // Only mark as connected when THIS specific target browser newly installs or connects
+    // during the helper session — never auto-close just because another browser is connected.
+    const evaluateTargetBrowserState = async (overrideConnectedBrowsers?: string[]) => {
+      if (!active) return;
+      const targetId = browserIdRef.current.toLowerCase();
+      if (!targetId || targetId === "manual") return;
+
+      const [browserInfo, bridgeSt] = await Promise.all([
+        window.fluxRealm?.detectBrowsers?.().catch(() => null),
+        overrideConnectedBrowsers
+          ? Promise.resolve(null)
+          : window.fluxRealm?.getBridgeStatus?.().catch(() => null),
+      ]);
+      if (!active || browserIdRef.current.toLowerCase() !== targetId) return;
+
+      if (browserInfo?.extensionDir && !extensionDir) {
+        setExtensionDir(browserInfo.extensionDir);
+      }
+
+      const detectedEntry = browserInfo?.browsers?.find(
+        (b) => b.id.toLowerCase() === targetId
+      );
+      const isInstalledNow = Boolean(detectedEntry?.extensionInstalled);
+      const connectedList = (
+        overrideConnectedBrowsers ??
+        bridgeSt?.connectedBrowsers ??
+        []
+      ).map((id) => id.toLowerCase());
+      const isConnectedNow = connectedList.includes(targetId);
+
+      if (!baselineReadyRef.current) {
+        baselineReadyRef.current = true;
+        baselineInstalledRef.current = isInstalledNow;
+        baselineConnectedRef.current = isConnectedNow;
+        return;
+      }
+
+      const newlyInstalled = !baselineInstalledRef.current && isInstalledNow;
+      const newlyConnected = !baselineConnectedRef.current && isConnectedNow;
+      if (newlyInstalled || newlyConnected) {
+        triggerConnectedSuccess();
       }
     };
 
@@ -72,15 +129,16 @@ export const ExtensionHelperPopup: React.FC = () => {
     });
 
     const unsubBridge = window.fluxRealm?.onBridgeStatus?.((st) => {
-      handleConnected(st?.extensionConnected);
+      if (Array.isArray(st?.connectedBrowsers)) {
+        void evaluateTargetBrowserState(st.connectedBrowsers);
+      }
     });
 
     const boot = async () => {
-      const [themeInfo, settingsList, paths, bridgeStatus] = await Promise.all([
+      const [themeInfo, settingsList, paths] = await Promise.all([
         window.fluxRealm?.getWindowTheme?.().catch(() => null),
         realmDb.objects<{ language?: Locale }>("AppSettings").catch(() => []),
         window.fluxRealm?.getDefaultPaths?.().catch(() => null),
-        window.fluxRealm?.getBridgeStatus?.().catch(() => null),
       ]);
       if (!active) return;
 
@@ -89,14 +147,24 @@ export const ExtensionHelperPopup: React.FC = () => {
       if (paths?.extensionDir) {
         setExtensionDir(paths.extensionDir);
       }
-      handleConnected(bridgeStatus?.extensionConnected);
+
+      await evaluateTargetBrowserState();
 
       try {
         const { listen } = await import("@tauri-apps/api/event");
         unlistenBrowser = await listen<{ browser?: string }>("ext-helper:browser", (ev) => {
           if (!active) return;
           const next = ev.payload?.browser?.toLowerCase();
-          if (next) setBrowserId(next);
+          if (next) {
+            clearPendingClose();
+            setConnected(false);
+            baselineReadyRef.current = false;
+            baselineInstalledRef.current = false;
+            baselineConnectedRef.current = false;
+            browserIdRef.current = next;
+            setBrowserId(next);
+            void evaluateTargetBrowserState();
+          }
         });
       } catch {
         // ignore if event API unavailable
@@ -107,16 +175,13 @@ export const ExtensionHelperPopup: React.FC = () => {
 
     const pollId = window.setInterval(() => {
       if (!active) return;
-      void window.fluxRealm
-        ?.getBridgeStatus?.()
-        .then((st) => handleConnected(st?.extensionConnected))
-        .catch(() => {});
-    }, 700);
+      void evaluateTargetBrowserState();
+    }, 1000);
 
     return () => {
       active = false;
       window.clearInterval(pollId);
-      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+      clearPendingClose();
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       unsubTheme?.();
       unsubBridge?.();
@@ -186,7 +251,9 @@ export const ExtensionHelperPopup: React.FC = () => {
                 <CheckCircle2 className="w-6 h-6" />
               </span>
               <div className="text-sm font-semibold text-emerald-600 dark:text-emerald-400">
-                {isAr ? "تم ربط الإضافة بنجاح!" : "Extension Connected!"}
+                {isAr
+                  ? `تم تثبيت الإضافة في ${browserName} بنجاح!`
+                  : `${browserName} Extension Connected!`}
               </div>
               <p className="text-[11px] text-[var(--fl-sub)] leading-relaxed">
                 {isAr
@@ -313,7 +380,9 @@ export const ExtensionHelperPopup: React.FC = () => {
                 <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--fl-sub)] truncate">
                   <Sparkles className="w-3.5 h-3.5 text-[var(--fl-accent)] shrink-0" />
                   <span className="truncate">
-                    {isAr ? "في انتظار اتصال الإضافة..." : "Waiting for extension..."}
+                    {isAr
+                      ? `في انتظار تثبيت إضافة ${browserName}...`
+                      : `Waiting for ${browserName} setup...`}
                   </span>
                 </div>
 

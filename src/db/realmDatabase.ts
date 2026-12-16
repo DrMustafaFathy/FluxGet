@@ -184,6 +184,7 @@ declare global {
           bridgePort?: number;
           extensionConnected?: boolean;
           extensionEverConnected?: boolean;
+          connectedBrowsers?: string[];
         }) => void
       ) => () => void;
       onTrayPauseAll?: (cb: () => void) => () => void;
@@ -193,6 +194,7 @@ declare global {
         bridgePort?: number;
         extensionConnected?: boolean;
         extensionEverConnected?: boolean;
+        connectedBrowsers?: string[];
       }>;
       consumePendingIncomingTasks?: () => Promise<unknown[]>;
       syncBridgeState?: (state: {

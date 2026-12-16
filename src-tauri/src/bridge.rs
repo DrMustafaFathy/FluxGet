@@ -55,7 +55,7 @@ fn apply_cors_pna_headers(headers: &mut HeaderMap) {
     );
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("Content-Type, X-FluxGet-Token, Authorization"),
+        HeaderValue::from_static("Content-Type, X-FluxGet-Token, X-FluxGet-Browser, Authorization"),
     );
     headers.insert(
         HeaderName::from_static("access-control-allow-private-network"),
@@ -116,6 +116,14 @@ fn extract_presented_token(headers: &HeaderMap, query: Option<&str>) -> Option<S
         }
     }
     extract_query_param(query, "token")
+}
+
+fn extract_browser_id(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-fluxget-browser")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
 }
 
 async fn cors_pna_middleware(req: Request<Body>, next: Next) -> Response {
@@ -194,8 +202,10 @@ async fn bridge_hello(State(ctx): State<BridgeCtx>) -> (StatusCode, Json<Value>)
     )
 }
 
-async fn bridge_status(State(ctx): State<BridgeCtx>) -> Json<Value> {
-    ctx.state.mark_extension_seen(&ctx.app);
+async fn bridge_status(State(ctx): State<BridgeCtx>, headers: HeaderMap) -> Json<Value> {
+    let browser_id = extract_browser_id(&headers);
+    ctx.state
+        .mark_extension_seen_from(&ctx.app, browser_id.as_deref());
     let b = ctx
         .state
         .bridge_state
@@ -222,9 +232,12 @@ async fn bridge_status(State(ctx): State<BridgeCtx>) -> Json<Value> {
 
 async fn bridge_post_download(
     State(ctx): State<BridgeCtx>,
+    headers: HeaderMap,
     Json(payload): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
-    ctx.state.mark_extension_seen(&ctx.app);
+    let browser_id = extract_browser_id(&headers);
+    ctx.state
+        .mark_extension_seen_from(&ctx.app, browser_id.as_deref());
     match validate_and_prepare_incoming_download(&ctx.state, payload) {
         Ok((id, prepared)) => {
             let app = ctx.app.clone();
@@ -246,9 +259,12 @@ async fn bridge_post_download(
 
 async fn bridge_post_local_import(
     State(ctx): State<BridgeCtx>,
+    headers: HeaderMap,
     Json(payload): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
-    ctx.state.mark_extension_seen(&ctx.app);
+    let browser_id = extract_browser_id(&headers);
+    ctx.state
+        .mark_extension_seen_from(&ctx.app, browser_id.as_deref());
     let app = ctx.app.clone();
     let state = ctx.state.clone();
     let res = tokio::task::spawn_blocking(move || {

@@ -80,6 +80,7 @@ export async function initDesktopBridge(): Promise<void> {
         bridgePort?: number;
         extensionConnected?: boolean;
         extensionEverConnected?: boolean;
+        connectedBrowsers?: string[];
       }) => void
     ) =>
       subscribeEvent<{
@@ -87,6 +88,7 @@ export async function initDesktopBridge(): Promise<void> {
         bridgePort?: number;
         extensionConnected?: boolean;
         extensionEverConnected?: boolean;
+        connectedBrowsers?: string[];
       }>("bridge:status", cb),
 
     onTrayPauseAll: (cb: () => void) =>
@@ -101,6 +103,7 @@ export async function initDesktopBridge(): Promise<void> {
         bridgePort?: number;
         extensionConnected?: boolean;
         extensionEverConnected?: boolean;
+        connectedBrowsers?: string[];
       }>("bridge_get_status"),
 
     consumePendingIncomingTasks: () =>

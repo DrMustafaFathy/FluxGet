@@ -331,6 +331,7 @@ pub struct AppState {
     pub bridge_port: AtomicU16,
     pub last_extension_seen_ms: AtomicU64,
     pub extension_ever_connected: AtomicBool,
+    pub connected_browsers: Mutex<HashMap<String, u64>>,
     pub pending_incoming: Mutex<Vec<Value>>,
     pub extract_cache: Mutex<HashMap<String, ExtractCacheEntry>>,
     pub active_downloads: Mutex<HashMap<String, Arc<DownloadCtrl>>>,
@@ -397,6 +398,7 @@ impl AppState {
             bridge_port: AtomicU16::new(0),
             last_extension_seen_ms: AtomicU64::new(0),
             extension_ever_connected: AtomicBool::new(false),
+            connected_browsers: Mutex::new(HashMap::new()),
             pending_incoming: Mutex::new(Vec::new()),
             extract_cache: Mutex::new(HashMap::new()),
             active_downloads: Mutex::new(HashMap::new()),
@@ -562,14 +564,42 @@ impl AppState {
         Self::current_epoch_ms().saturating_sub(last) <= 35_000
     }
 
+    pub fn get_connected_browsers(&self) -> Vec<String> {
+        let now = Self::current_epoch_ms();
+        let mut out = Vec::new();
+        if let Ok(mut g) = self.connected_browsers.lock() {
+            g.retain(|_, ts| now.saturating_sub(*ts) <= 35_000);
+            out.extend(g.keys().cloned());
+        }
+        out.sort();
+        out
+    }
+
     pub fn mark_extension_seen(&self, app: &AppHandle) {
+        self.mark_extension_seen_from(app, None);
+    }
+
+    pub fn mark_extension_seen_from(&self, app: &AppHandle, browser_id: Option<&str>) {
         let now = Self::current_epoch_ms();
         let prev = self.last_extension_seen_ms.swap(now, Ordering::AcqRel);
         self.extension_ever_connected.store(true, Ordering::Release);
+
+        let clean_browser = browser_id
+            .map(|b| b.trim().to_ascii_lowercase())
+            .filter(|b| !b.is_empty());
+        let mut browser_newly_connected = false;
+        if let Some(ref b) = clean_browser {
+            if let Ok(mut g) = self.connected_browsers.lock() {
+                let prev_b = g.insert(b.clone(), now).unwrap_or(0);
+                browser_newly_connected = prev_b == 0 || now.saturating_sub(prev_b) > 35_000;
+            }
+        }
+
         let was_connected = prev != 0 && now.saturating_sub(prev) <= 35_000;
-        if !was_connected {
+        if !was_connected || browser_newly_connected {
             let port = self.bridge_port.load(Ordering::Relaxed);
             let active = self.local_port_10007_active.load(Ordering::Relaxed);
+            let connected_browsers = self.get_connected_browsers();
             let _ = app.emit(
                 "bridge:status",
                 serde_json::json!({
@@ -577,6 +607,7 @@ impl AppState {
                     "bridgePort": if port > 0 { port } else { crate::bridge::BRIDGE_PORT_START },
                     "extensionConnected": true,
                     "extensionEverConnected": true,
+                    "connectedBrowsers": connected_browsers,
                 }),
             );
         }

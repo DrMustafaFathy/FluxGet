@@ -87,9 +87,16 @@ export const ExtensionInstallModal: React.FC<ExtensionInstallModalProps> = ({
         onClose();
       }
     };
+    const onFocus = () => {
+      void onRefreshBrowsers?.();
+    };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, onClose]);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [isOpen, onClose, onRefreshBrowsers]);
 
   const handleLaunchBrowser = async (browserId: string) => {
     if (!window.fluxRealm?.launchExtensionSetup) return;

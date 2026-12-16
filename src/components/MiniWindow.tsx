@@ -1536,11 +1536,11 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
             className="fl-focus relative w-full h-full bg-transparent flex items-center justify-center cursor-pointer pointer-events-auto overflow-visible"
           >
             <div className="pointer-events-none relative w-[48px] h-[48px] flex items-center justify-center transition-transform duration-150 group-hover:scale-[1.03] active:scale-[0.96] overflow-visible">
-              {/* 48x48 Outer Concentric Progress Ring (12 o'clock) + Inner 38x38 BrandMark with true 2.5px SVG mask cutout when badge is shown */}
+              {/* 48x48 Outer Concentric Progress Ring (12 o'clock, 3px stroke) + Inner 36x36 BrandMark with exact 2.5px concentric gap & SVG mask cutout */}
               <svg
                 className="pointer-events-none w-[48px] h-[48px] overflow-visible"
                 viewBox="0 0 48 48"
-                style={{ filter: "drop-shadow(0 1px 2.5px rgba(0, 0, 0, 0.42))" }}
+                style={{ filter: "drop-shadow(0 3px 8px rgba(0, 0, 0, 0.28))" }}
                 aria-hidden="true"
               >
                 {showCountBadge && (
@@ -1566,26 +1566,26 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
                   </defs>
                 )}
                 <g mask={showCountBadge ? `url(#${cutoutMaskId})` : undefined}>
-                  <g transform="translate(5, 5)">
-                    <BrandMark variant="brand" size={38} />
+                  <g transform="translate(6, 6)">
+                    <BrandMark variant="brand" size={36} />
                   </g>
                   {showProgressRing && (
                     <>
                       <path
-                        d="M 24 2 H 33.5 A 12.5 12.5 0 0 1 46 14.5 V 33.5 A 12.5 12.5 0 0 1 33.5 46 H 14.5 A 12.5 12.5 0 0 1 2 33.5 V 14.5 A 12.5 12.5 0 0 1 14.5 2 Z"
+                        d="M 24 2 H 33.75 A 12.25 12.25 0 0 1 46 14.25 V 33.75 A 12.25 12.25 0 0 1 33.75 46 H 14.25 A 12.25 12.25 0 0 1 2 33.75 V 14.25 A 12.25 12.25 0 0 1 14.25 2 Z"
                         fill="none"
-                        stroke="rgba(148, 163, 184, 0.24)"
-                        strokeWidth="4"
+                        stroke="rgba(148, 163, 184, 0.28)"
+                        strokeWidth="3"
                         strokeLinecap="round"
                       />
                       {ringPct > 0 && (
                         <path
-                          d="M 24 2 H 33.5 A 12.5 12.5 0 0 1 46 14.5 V 33.5 A 12.5 12.5 0 0 1 33.5 46 H 14.5 A 12.5 12.5 0 0 1 2 33.5 V 14.5 A 12.5 12.5 0 0 1 14.5 2 Z"
+                          d="M 24 2 H 33.75 A 12.25 12.25 0 0 1 46 14.25 V 33.75 A 12.25 12.25 0 0 1 33.75 46 H 14.25 A 12.25 12.25 0 0 1 2 33.75 V 14.25 A 12.25 12.25 0 0 1 14.25 2 Z"
                           pathLength={100}
                           fill="none"
                           stroke={ringStroke}
                           strokeOpacity={1}
-                          strokeWidth="4"
+                          strokeWidth="3"
                           strokeLinecap="round"
                           strokeDasharray={100}
                           strokeDashoffset={dashOffset}

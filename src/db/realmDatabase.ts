@@ -4,6 +4,7 @@ import {
   DataUsageNetworkEntry,
   DataUsageNetworkType,
   DataUsageSummary,
+  DetectedBrowserInfo,
   DownloadCategory,
   DownloadTask,
   ExclusionRule,
@@ -121,6 +122,8 @@ export const REALM_SCHEMAS: RealmSchemaDefinition[] = [
       watermarkCorner: "string?",
       videoTabTheme: "string?",
       videoOverlayShape: "string?",
+      videoOverlayDefaultMigrated: "bool?",
+      extensionOnboardingDone: "bool?",
     },
   },
   {
@@ -174,9 +177,22 @@ declare global {
       clearSchema: (schemaName: SchemaName) => Promise<boolean>;
       exportSnapshot: () => Promise<Record<string, unknown[]>>;
       onIncomingWebSocketTask: (cb: (payload: unknown) => void) => () => void;
-      onBridgeStatus?: (cb: (payload: { localPort10007Active: boolean; bridgePort?: number }) => void) => () => void;
+      onBridgeStatus?: (
+        cb: (payload: {
+          localPort10007Active: boolean;
+          bridgePort?: number;
+          extensionConnected?: boolean;
+          extensionEverConnected?: boolean;
+        }) => void
+      ) => () => void;
       onTrayPauseAll?: (cb: () => void) => () => void;
-      getBridgeStatus?: () => Promise<{ localPort10007Active: boolean; bridgePort?: number }>;
+      onWindowPresented?: (cb: () => void) => () => void;
+      getBridgeStatus?: () => Promise<{
+        localPort10007Active: boolean;
+        bridgePort?: number;
+        extensionConnected?: boolean;
+        extensionEverConnected?: boolean;
+      }>;
       consumePendingIncomingTasks?: () => Promise<unknown[]>;
       syncBridgeState?: (state: {
         interceptionPaused?: boolean;
@@ -193,8 +209,15 @@ declare global {
       }) => Promise<boolean>;
       getDefaultPaths?: () => Promise<{ downloadDir: string; tempDir: string; extensionDir: string }>;
       presentWindow?: () => Promise<boolean>;
+      wasStartedInBackground?: () => Promise<boolean>;
       quitApp?: () => Promise<boolean>;
       openExtensionFolder?: () => Promise<boolean>;
+      detectBrowsers?: () => Promise<{ extensionDir: string; browsers: DetectedBrowserInfo[] }>;
+      launchExtensionSetup?: (params: {
+        browserId: string;
+        openFolder?: boolean;
+      }) => Promise<{ ok: boolean; copiedPath?: string; browserName?: string; extensionsUrl?: string; error?: string }>;
+      closeExtensionHelper?: () => Promise<boolean>;
       notifyNative?: (payload: { title?: string; body?: string }) => Promise<boolean>;
       applyProxy?: (cfg: AppSettings) => Promise<boolean>;
       selectDirectory: (defaultPath?: string) => Promise<string | null>;
@@ -364,6 +387,7 @@ declare global {
       openDefaultAppsSettings?: () => Promise<boolean>;
       runPostDownloadAction?: (action: string) => Promise<boolean>;
       readClipboardText?: () => Promise<string>;
+      writeClipboardText?: (text: string) => Promise<boolean>;
       startTorrentDownload?: (params: {
         taskId: string;
         sourceUri: string;
@@ -613,10 +637,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   launchAtStartup: true,
   taskViewMode: "list",
   autoCaptureTorrentLinks: true,
-  videoButtonStyle: "tab",
+  videoButtonStyle: "watermark",
   watermarkCorner: "left",
   videoTabTheme: "auto",
   videoOverlayShape: "circle",
+  videoOverlayDefaultMigrated: true,
+  extensionOnboardingDone: false,
 };
 
 function createDefaultExclusions(): ExclusionRule[] {
@@ -720,11 +746,22 @@ class RealmLocalDatabase {
       } else {
         const cur = existingSettings[0];
         const needsDirFix = cur.downloadDir === DEFAULT_SETTINGS.downloadDir;
-        if (needsDirFix) {
+        const needsOverlayMigration = !cur.videoOverlayDefaultMigrated;
+        if (needsDirFix || needsOverlayMigration) {
           await window.fluxRealm.upsert("AppSettings", {
             ...cur,
-            downloadDir: defaultDownloadDir,
-            tempDir: defaultTempDir,
+            ...(needsDirFix
+              ? {
+                  downloadDir: defaultDownloadDir,
+                  tempDir: defaultTempDir,
+                }
+              : {}),
+            ...(needsOverlayMigration
+              ? {
+                  videoButtonStyle: "watermark",
+                  videoOverlayDefaultMigrated: true,
+                }
+              : {}),
           });
         }
       }
@@ -769,6 +806,12 @@ class RealmLocalDatabase {
         for (const rule of createDefaultExclusions()) {
           await this.rawIdbPut("ExclusionRule", rule);
         }
+      } else if (!settings[0].videoOverlayDefaultMigrated) {
+        await this.rawIdbPut("AppSettings", {
+          ...settings[0],
+          videoButtonStyle: "watermark",
+          videoOverlayDefaultMigrated: true,
+        });
       }
     } catch {
       this.idb = null;

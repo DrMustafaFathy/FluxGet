@@ -195,6 +195,7 @@ async fn bridge_hello(State(ctx): State<BridgeCtx>) -> (StatusCode, Json<Value>)
 }
 
 async fn bridge_status(State(ctx): State<BridgeCtx>) -> Json<Value> {
+    ctx.state.mark_extension_seen(&ctx.app);
     let b = ctx
         .state
         .bridge_state
@@ -223,6 +224,7 @@ async fn bridge_post_download(
     State(ctx): State<BridgeCtx>,
     Json(payload): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
+    ctx.state.mark_extension_seen(&ctx.app);
     match validate_and_prepare_incoming_download(&ctx.state, payload) {
         Ok((id, prepared)) => {
             let app = ctx.app.clone();
@@ -246,6 +248,7 @@ async fn bridge_post_local_import(
     State(ctx): State<BridgeCtx>,
     Json(payload): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
+    ctx.state.mark_extension_seen(&ctx.app);
     let app = ctx.app.clone();
     let state = ctx.state.clone();
     let res = tokio::task::spawn_blocking(move || {
@@ -280,6 +283,7 @@ async fn bridge_extract(
     State(ctx): State<BridgeCtx>,
     Query(q): Query<ExtractQuery>,
 ) -> Json<Value> {
+    ctx.state.mark_extension_seen(&ctx.app);
     let target = q.url.unwrap_or_default();
     if crate::blocklist::is_blocked_adult_url(&target, None) {
         return Json(json!({ "ok": false, "error": crate::blocklist::BLOCKED_ADULT_ERROR }));
@@ -311,6 +315,7 @@ async fn bridge_extract_post(
     State(ctx): State<BridgeCtx>,
     Json(body): Json<ExtractPostBody>,
 ) -> Json<Value> {
+    ctx.state.mark_extension_seen(&ctx.app);
     if crate::blocklist::is_blocked_adult_url(&body.url, body.referer.as_deref()) {
         return Json(json!({ "ok": false, "error": crate::blocklist::BLOCKED_ADULT_ERROR }));
     }
@@ -370,6 +375,7 @@ async fn bridge_ws_upgrade(ws: WebSocketUpgrade, State(ctx): State<BridgeCtx>) -
 }
 
 async fn handle_ws_socket(mut socket: WebSocket, ctx: BridgeCtx) {
+    ctx.state.mark_extension_seen(&ctx.app);
     let port = ctx.state.bridge_port.load(Ordering::Relaxed);
     let active_port = if port > 0 { port } else { BRIDGE_PORT_START };
     let hello_frame = json!({
@@ -387,6 +393,7 @@ async fn handle_ws_socket(mut socket: WebSocket, ctx: BridgeCtx) {
     }
 
     while let Some(Ok(msg)) = socket.recv().await {
+        ctx.state.mark_extension_seen(&ctx.app);
         match msg {
             Message::Text(txt) => {
                 let parsed = serde_json::from_str::<Value>(&txt);

@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capabilities for FluxGet main and popup windows",
-  "windows": ["main", "popup-mini", "popup-mini-dismiss", "popup-telemetry"],
+  "windows": ["main", "popup-mini", "popup-mini-dismiss", "popup-telemetry", "popup-ext-helper"],
   "permissions": [
     "core:default",
     "core:window:default",

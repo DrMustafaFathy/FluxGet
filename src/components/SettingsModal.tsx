@@ -5,9 +5,11 @@ import {
   AlertTriangle,
   Bell,
   Check,
+  CheckCircle2,
   ChevronDown,
   Chrome,
   Compass,
+  Copy,
   Database,
   Download,
   ExternalLink,
@@ -22,10 +24,12 @@ import {
   Pause,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   Settings2,
   ShieldBan,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   Wifi,
   WifiOff,
@@ -35,6 +39,7 @@ import { UI_COPY } from "../i18n/translations";
 import {
   AppSettings,
   AuthMethod,
+  DetectedBrowserInfo,
   ExclusionRule,
   Locale,
   PostDownloadAction,
@@ -57,6 +62,7 @@ interface SettingsModalProps {
   onCheckUpdates?: () => void;
   hasUpdateAvailable?: boolean;
   wsConnected?: boolean;
+  extensionConnected?: boolean;
   localPort10007Active?: boolean;
   bridgePort?: number;
   interceptionPaused?: boolean;
@@ -422,7 +428,7 @@ function normalizeSettingsSnapshot(
     launchAtStartup: s.launchAtStartup ?? true,
     taskViewMode: s.taskViewMode ?? "list",
     autoCaptureTorrentLinks: s.autoCaptureTorrentLinks ?? true,
-    videoButtonStyle: s.videoButtonStyle === "watermark" ? "watermark" : "tab",
+    videoButtonStyle: s.videoButtonStyle === "tab" ? "tab" : "watermark",
     watermarkCorner: s.watermarkCorner === "right" ? "right" : "left",
     videoTabTheme:
       s.videoTabTheme === "light" || s.videoTabTheme === "dark" ? s.videoTabTheme : "auto",
@@ -451,6 +457,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onCheckUpdates,
   hasUpdateAvailable = false,
   wsConnected = false,
+  extensionConnected = false,
   localPort10007Active = false,
   bridgePort = 45820,
   interceptionPaused = false,
@@ -469,6 +476,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [draftExclusions, setDraftExclusions] = useState<ExclusionRule[]>(exclusions);
   const [confirmReset, setConfirmReset] = useState(false);
   const [storeOptionsOpen, setStoreOptionsOpen] = useState(false);
+  const [detectedBrowsers, setDetectedBrowsers] = useState<DetectedBrowserInfo[]>([]);
+  const [extensionDir, setExtensionDir] = useState("");
+  const [launchingBrowserId, setLaunchingBrowserId] = useState<string | null>(null);
+  const [launchedBrowserId, setLaunchedBrowserId] = useState<string | null>(null);
+  const [copiedExtPath, setCopiedExtPath] = useState(false);
+  const [detectingBrowsers, setDetectingBrowsers] = useState(false);
   const [showVideoOverlayPreview, setShowVideoOverlayPreview] = useState(false);
   const [watermarkPreviewHovered, setWatermarkPreviewHovered] = useState(false);
   const [watermarkPreviewMenuOpen, setWatermarkPreviewMenuOpen] = useState(false);
@@ -513,6 +526,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setTabPreviewMenuOpen(false);
       setTabPreviewContextOpen(false);
       setTabPreviewDismissed(false);
+      setLaunchingBrowserId(null);
+      setLaunchedBrowserId(null);
+      setCopiedExtPath(false);
       if (window.fluxRealm?.getAutostart) {
         window.fluxRealm
           .getAutostart()
@@ -532,6 +548,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
     wasOpenRef.current = isOpen;
   }, [isOpen, settings, exclusions]);
+
+  const refreshDetectedBrowsers = useCallback(async () => {
+    if (!window.fluxRealm?.detectBrowsers) return;
+    setDetectingBrowsers(true);
+    try {
+      const res = await window.fluxRealm.detectBrowsers();
+      if (res) {
+        setExtensionDir(res.extensionDir || "");
+        setDetectedBrowsers(Array.isArray(res.browsers) ? res.browsers : []);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setDetectingBrowsers(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isOpen && tab === "websocket") {
+      void refreshDetectedBrowsers();
+    }
+  }, [isOpen, tab, refreshDetectedBrowsers]);
 
   useEffect(() => {
     if (!showVideoOverlayPreview) return;
@@ -1731,6 +1769,182 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           )
                         }
                       >
+                        {/* One-Click Guided Browser Extension Installer */}
+                        {window.fluxRealm?.isElectron && (
+                          <div className="p-4 border-b border-[#e2e8f0]/75 dark:border-[#27272A] space-y-3 min-w-0">
+                            <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Sparkles className="w-4 h-4 text-[#6366f1] shrink-0" />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-semibold text-[#0f172a] dark:text-[#F4F4F5] flex flex-wrap items-center gap-2">
+                                    <span>
+                                      {isAr
+                                        ? "التثبيت السريع لإضافة المتصفح"
+                                        : "Quick Browser Extension Installer"}
+                                    </span>
+                                    {extensionConnected ? (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25">
+                                        <CheckCircle2 className="w-3 h-3" />
+                                        {isAr ? "الإضافة متصلة" : "Connected"}
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/12 text-amber-600 dark:text-amber-400 border border-amber-500/25">
+                                        {isAr ? "غير متصلة بعد" : "Not paired yet"}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-[#64748b] dark:text-[#A1A1AA] mt-0.5">
+                                    {isAr
+                                      ? "ينسخ المسار تلقائياً ويفتح صفحة الإضافات في متصفحك مع نافذة مساعدة صغيرة. وتحديثات FluxGet القادمة تحدّث ملفات الإضافة تلقائياً."
+                                      : "Auto-copies extension path, opens your browser extensions page, and floats a tiny guide. App updates keep Chromium extensions updated automatically."}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={!extensionDir}
+                                  onClick={async () => {
+                                    if (!extensionDir) return;
+                                    let ok = false;
+                                    if (window.fluxRealm?.writeClipboardText) {
+                                      ok = await window.fluxRealm
+                                        .writeClipboardText(extensionDir)
+                                        .catch(() => false);
+                                    }
+                                    if (!ok && navigator.clipboard?.writeText) {
+                                      await navigator.clipboard.writeText(extensionDir).catch(() => {});
+                                      ok = true;
+                                    }
+                                    if (ok) {
+                                      setCopiedExtPath(true);
+                                      window.setTimeout(() => setCopiedExtPath(false), 1800);
+                                    }
+                                  }}
+                                  className="fl-focus inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] text-[#0f172a] dark:text-[#F4F4F5] cursor-pointer transition-colors disabled:opacity-50"
+                                >
+                                  {copiedExtPath ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5 text-[#6366f1]" />
+                                  )}
+                                  <span>
+                                    {copiedExtPath
+                                      ? isAr
+                                        ? "تم النسخ"
+                                        : "Copied"
+                                      : isAr
+                                      ? "نسخ المسار"
+                                      : "Copy Path"}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={detectingBrowsers}
+                                  onClick={() => void refreshDetectedBrowsers()}
+                                  aria-label={isAr ? "تحديث المتصفحات" : "Refresh browsers"}
+                                  className="fl-focus p-1.5 rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] text-[#64748b] dark:text-[#A1A1AA] cursor-pointer transition-colors disabled:opacity-50"
+                                >
+                                  <RefreshCw
+                                    className={`w-3.5 h-3.5 ${
+                                      detectingBrowsers ? "animate-spin" : ""
+                                    }`}
+                                  />
+                                </button>
+                              </div>
+                            </div>
+
+                            {detectedBrowsers.length > 0 ? (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                {detectedBrowsers.map((b) => {
+                                  const busy = launchingBrowserId === b.id;
+                                  const launched = launchedBrowserId === b.id;
+                                  return (
+                                    <div
+                                      key={b.id}
+                                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] min-w-0"
+                                    >
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        {b.id === "firefox" ? (
+                                          <Compass className="w-4 h-4 text-amber-500 shrink-0" />
+                                        ) : b.id === "edge" ? (
+                                          <Globe className="w-4 h-4 text-emerald-500 shrink-0" />
+                                        ) : (
+                                          <Chrome className="w-4 h-4 text-[#6366f1] shrink-0" />
+                                        )}
+                                        <div className="min-w-0">
+                                          <div className="text-xs font-semibold text-[#0f172a] dark:text-[#F4F4F5] truncate">
+                                            {b.name}
+                                          </div>
+                                          <div className="text-[10px] text-[#64748b] dark:text-[#A1A1AA] truncate">
+                                            {b.extensionInstalled
+                                              ? isAr
+                                                ? "مثبّت مسبقاً"
+                                                : "Installed"
+                                              : isAr
+                                              ? "جاهز للتثبيت"
+                                              : "Ready to install"}
+                                          </div>
+                                        </div>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={async () => {
+                                          if (!window.fluxRealm?.launchExtensionSetup) return;
+                                          setLaunchingBrowserId(b.id);
+                                          try {
+                                            const res =
+                                              await window.fluxRealm.launchExtensionSetup({
+                                                browserId: b.id,
+                                              });
+                                            if (res?.ok) setLaunchedBrowserId(b.id);
+                                          } finally {
+                                            setLaunchingBrowserId(null);
+                                          }
+                                        }}
+                                        className={`fl-focus inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold rounded-lg transition-colors cursor-pointer shrink-0 disabled:opacity-60 ${
+                                          launched
+                                            ? "bg-emerald-600 text-white"
+                                            : b.extensionInstalled
+                                            ? "border border-[#e2e8f0] dark:border-[#27272A] bg-[#ffffff] dark:bg-[#18181B] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] text-[#0f172a] dark:text-[#F4F4F5]"
+                                            : "bg-[#6366f1] hover:bg-[#4f46e5] text-white"
+                                        }`}
+                                      >
+                                        {launched ? (
+                                          <Check className="w-3 h-3" />
+                                        ) : (
+                                          <ExternalLink className="w-3 h-3" />
+                                        )}
+                                        <span>
+                                          {busy
+                                            ? isAr
+                                              ? "فتح..."
+                                              : "Opening..."
+                                            : launched
+                                            ? isAr
+                                              ? "تم الفتح"
+                                              : "Opened"
+                                            : isAr
+                                            ? "تثبيت"
+                                            : "Install"}
+                                        </span>
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <div className="text-[11px] text-[#64748b] dark:text-[#A1A1AA]">
+                                {isAr
+                                  ? "اضغط «فتح مجلد الإضافة» من الأسفل أو انسخ المسار وأضفه في صفحة إضافات متصفحك."
+                                  : "Open the extension folder below or copy the path to load it in your browser."}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
                         {/* Collapsible Store Options Accordion (collapsed by default) */}
                         <div className="min-w-0">
                           <button
@@ -1851,22 +2065,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             {(
                               [
                                 {
+                                  key: "watermark",
+                                  title: isAr ? "علامة مائية بالزاوية" : "Corner Watermark",
+                                  desc: isAr
+                                    ? "أيقونة تحميل مائية شفافة في زاوية الفيديو (الافتراضي)"
+                                    : "Compact translucent download icon in the video corner (Default)",
+                                },
+                                {
                                   key: "tab",
                                   title: isAr ? "شريط التحميل" : "Download Bar",
                                   desc: isAr
                                     ? "شريط تحميل عائم داخل زاوية مشغل الفيديو"
                                     : "Floating download bar overlaid inside the video corner",
                                 },
-                                {
-                                  key: "watermark",
-                                  title: isAr ? "علامة مائية بالزاوية" : "Corner Watermark",
-                                  desc: isAr
-                                    ? "أيقونة مائية شفافة في زاوية الفيديو"
-                                    : "Compact translucent watermark icon in the video corner",
-                                },
                               ] as const
                             ).map((mode) => {
-                              const active = (draft.videoButtonStyle ?? "tab") === mode.key;
+                              const active = (draft.videoButtonStyle ?? "watermark") === mode.key;
                               return (
                                 <button
                                   key={mode.key}
@@ -1959,7 +2173,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </div>
                           </div>
 
-                          {(draft.videoButtonStyle ?? "tab") === "watermark" && (
+                          {(draft.videoButtonStyle ?? "watermark") === "watermark" && (
                             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#e2e8f0]/75 dark:border-[#27272A]">
                               <div className="min-w-0">
                                 <div className="text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5]">
@@ -2012,7 +2226,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </div>
                           )}
 
-                          {(draft.videoButtonStyle ?? "tab") === "tab" && (
+                          {(draft.videoButtonStyle ?? "watermark") === "tab" && (
                             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#e2e8f0]/75 dark:border-[#27272A]">
                               <div className="min-w-0">
                                 <div className="text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5]">
@@ -2108,7 +2322,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                           </div>
                                         </div>
 
-                                        {(draft.videoButtonStyle ?? "tab") === "watermark" ? (
+                                        {(draft.videoButtonStyle ?? "watermark") === "watermark" ? (
                                           !watermarkPreviewDismissed && (
                                             <div
                                               onMouseEnter={() => setWatermarkPreviewHovered(true)}
@@ -2486,7 +2700,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                         )}
                                       </div>
 
-                                      {(draft.videoButtonStyle ?? "tab") === "watermark" ? (
+                                      {(draft.videoButtonStyle ?? "watermark") === "watermark" ? (
                                         <div
                                           dir={isAr ? "rtl" : "ltr"}
                                           className="mt-2 flex flex-wrap items-center justify-center gap-2 text-[11px] text-[#64748b] dark:text-[#A1A1AA] text-center"

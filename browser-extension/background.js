@@ -430,6 +430,8 @@ chrome.runtime.onInstalled?.addListener(() => {
   void getConfig().catch(() => {});
 });
 
+void getConfig().catch(() => {});
+
 chrome.storage?.onChanged?.addListener((changes, areaName) => {
   if (areaName === "local" && changes.paused) {
     void getConfig().catch(() => {});
@@ -1760,14 +1762,14 @@ function normalizeExtensionPrefs(raw, fallback = {}) {
       : typeof fallback.autoCaptureTorrentLinks === "boolean"
       ? fallback.autoCaptureTorrentLinks
       : true;
-  const rawStyle = String(raw?.videoButtonStyle || fallback.videoButtonStyle || "tab").toLowerCase();
+  const rawStyle = String(raw?.videoButtonStyle || fallback.videoButtonStyle || "watermark").toLowerCase();
   const rawCorner = String(raw?.watermarkCorner || fallback.watermarkCorner || "left").toLowerCase();
   const rawTabTheme = String(raw?.videoTabTheme || fallback.videoTabTheme || "auto").toLowerCase();
   const rawOverlayShape = String(raw?.videoOverlayShape || fallback.videoOverlayShape || "circle").toLowerCase();
   const rawDesktopTheme = String(raw?.desktopTheme || fallback.desktopTheme || "dark").toLowerCase();
   return {
     autoCaptureTorrentLinks,
-    videoButtonStyle: VALID_VIDEO_BUTTON_STYLES.has(rawStyle) ? rawStyle : "tab",
+    videoButtonStyle: VALID_VIDEO_BUTTON_STYLES.has(rawStyle) ? rawStyle : "watermark",
     watermarkCorner: VALID_WATERMARK_CORNERS.has(rawCorner) ? rawCorner : "left",
     videoTabTheme: VALID_VIDEO_TAB_THEMES.has(rawTabTheme) ? rawTabTheme : "auto",
     videoOverlayShape: VALID_VIDEO_OVERLAY_SHAPES.has(rawOverlayShape) ? rawOverlayShape : "circle",
@@ -1800,12 +1802,25 @@ async function getConfig() {
     excludedDomains: ["reddit.com"],
     excludedExtensions: [".dat", ".json", ".tmp"],
     autoCaptureTorrentLinks: true,
-    videoButtonStyle: "tab",
+    videoButtonStyle: "watermark",
+    videoButtonStyleMigratedV2: false,
     watermarkCorner: "left",
     videoTabTheme: "auto",
     videoOverlayShape: "circle",
     desktopTheme: "dark",
   });
+  if (!localCfg.videoButtonStyleMigratedV2) {
+    localCfg.videoButtonStyle = "watermark";
+    localCfg.videoButtonStyleMigratedV2 = true;
+    try {
+      await chrome.storage.local.set({
+        videoButtonStyle: "watermark",
+        videoButtonStyleMigratedV2: true,
+      });
+    } catch {
+      // ignore storage write failure
+    }
+  }
   const localPrefs = normalizeExtensionPrefs(localCfg);
   try {
     const found = await FluxGetBridge.checkStatus();
@@ -2937,7 +2952,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         safeRespond(sendResponse, {
           ok: true,
           autoCaptureTorrentLinks: cfg.autoCaptureTorrentLinks !== false,
-          videoButtonStyle: cfg.videoButtonStyle || "tab",
+          videoButtonStyle: cfg.videoButtonStyle || "watermark",
           watermarkCorner: cfg.watermarkCorner || "left",
           videoTabTheme: cfg.videoTabTheme || "auto",
           videoOverlayShape: cfg.videoOverlayShape || "circle",
@@ -2948,7 +2963,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         safeRespond(sendResponse, {
           ok: false,
           autoCaptureTorrentLinks: true,
-          videoButtonStyle: "tab",
+          videoButtonStyle: "watermark",
           watermarkCorner: "left",
           videoTabTheme: "auto",
           videoOverlayShape: "circle",
@@ -3848,7 +3863,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const localPrefs = normalizeExtensionPrefs(
             await chrome.storage.local.get({
               autoCaptureTorrentLinks: true,
-              videoButtonStyle: "tab",
+              videoButtonStyle: "watermark",
               watermarkCorner: "left",
               videoTabTheme: "auto",
               videoOverlayShape: "circle",

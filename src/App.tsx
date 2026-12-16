@@ -26,6 +26,7 @@ import { PropertiesModal } from "./components/PropertiesModal";
 import { SchedulerView } from "./components/SchedulerView";
 import { SettingsModal } from "./components/SettingsModal";
 import { UpdateModal } from "./components/UpdateModal";
+import { ExtensionInstallModal } from "./components/ExtensionInstallModal";
 import {
   getInterfaceColor,
   isTaskFailed,
@@ -57,6 +58,7 @@ import { openCompletedFile } from "./utils/openCompletedFile";
 import {
   AppSettings,
   DataUsageDay,
+  DetectedBrowserInfo,
   DownloadCategory,
   DownloadStatus,
   DownloadTask,
@@ -329,9 +331,16 @@ export default function App() {
 
   // WebSocket & Extension Interception state
   const [wsConnected, setWsConnected] = useState(false);
+  const [extensionConnected, setExtensionConnected] = useState(false);
   const [localPort10007Active, setLocalPort10007Active] = useState(false);
   const [bridgePort, setBridgePort] = useState(45820);
   const [interceptionPaused, setInterceptionPaused] = useState(false);
+
+  // First-run Browser Extension Onboarding Modal state
+  const [extensionInstallModalOpen, setExtensionInstallModalOpen] = useState(false);
+  const [detectedBrowsers, setDetectedBrowsers] = useState<DetectedBrowserInfo[]>([]);
+  const [detectedExtensionDir, setDetectedExtensionDir] = useState("");
+  const extensionOnboardingCheckedRef = useRef(false);
 
   // Frameless window state (Tauri v2 or browser fullscreen)
   const [isMaximized, setIsMaximized] = useState(false);
@@ -1621,6 +1630,7 @@ export default function App() {
               if (!disposed) {
                 setWsConnected(Boolean(st?.localPort10007Active));
                 setLocalPort10007Active(Boolean(st?.localPort10007Active));
+                setExtensionConnected(Boolean(st?.extensionConnected));
                 if (typeof st?.bridgePort === "number" && st.bridgePort > 0) {
                   setBridgePort(st.bridgePort);
                 }
@@ -1685,6 +1695,7 @@ export default function App() {
     const unsubBridgeStatus = window.fluxRealm?.onBridgeStatus?.((st) => {
       setWsConnected(Boolean(st?.localPort10007Active));
       setLocalPort10007Active(Boolean(st?.localPort10007Active));
+      setExtensionConnected(Boolean(st?.extensionConnected));
       if (typeof st?.bridgePort === "number" && st.bridgePort > 0) {
         setBridgePort(st.bridgePort);
       }
@@ -1705,6 +1716,88 @@ export default function App() {
     };
   }, [routeIncomingExternalLink, handlePauseAll]);
 
+  // Mark extension onboarding complete automatically once paired with any browser
+  useEffect(() => {
+    if (!loaded || !extensionConnected) return;
+    if (settingsRef.current.extensionOnboardingDone) return;
+    const nextSettings = { ...settingsRef.current, extensionOnboardingDone: true };
+    setSettings(nextSettings);
+    void realmDb.upsert("AppSettings", nextSettings).catch(() => {});
+  }, [loaded, extensionConnected]);
+
+  // First-run Browser Extension Setup prompt (only after main window is visible, never silently on startup)
+  const refreshDetectedBrowsers = useCallback(async () => {
+    if (!window.fluxRealm?.detectBrowsers) return;
+    try {
+      const res = await window.fluxRealm.detectBrowsers();
+      if (res) {
+        setDetectedExtensionDir(res.extensionDir || "");
+        setDetectedBrowsers(Array.isArray(res.browsers) ? res.browsers : []);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!loaded || !window.fluxRealm?.isElectron) return;
+    if (extensionOnboardingCheckedRef.current || settingsRef.current.extensionOnboardingDone) {
+      return;
+    }
+
+    let cancelled = false;
+    let delayTimer: number | null = null;
+    let unsubPresented: (() => void) | undefined;
+
+    const triggerCheck = () => {
+      if (cancelled || extensionOnboardingCheckedRef.current) return;
+      extensionOnboardingCheckedRef.current = true;
+      delayTimer = window.setTimeout(async () => {
+        if (cancelled || settingsRef.current.extensionOnboardingDone) return;
+        const [bridgeSt, browserInfo] = await Promise.all([
+          window.fluxRealm?.getBridgeStatus?.().catch(() => null),
+          window.fluxRealm?.detectBrowsers?.().catch(() => null),
+        ]);
+        if (cancelled || settingsRef.current.extensionOnboardingDone) return;
+
+        const connectedNow = Boolean(bridgeSt?.extensionConnected || bridgeSt?.extensionEverConnected);
+        const browsers = Array.isArray(browserInfo?.browsers) ? browserInfo.browsers : [];
+        const installedInBrowser = browsers.some((b) => b.extensionInstalled);
+
+        if (connectedNow || installedInBrowser) {
+          const next = { ...settingsRef.current, extensionOnboardingDone: true };
+          setSettings(next);
+          void realmDb.upsert("AppSettings", next).catch(() => {});
+          return;
+        }
+
+        setDetectedExtensionDir(browserInfo?.extensionDir || "");
+        setDetectedBrowsers(browsers);
+        setExtensionInstallModalOpen(true);
+      }, 1800);
+    };
+
+    const initCheck = async () => {
+      const startedBg = await window.fluxRealm?.wasStartedInBackground?.().catch(() => false);
+      if (cancelled) return;
+      if (!startedBg) {
+        triggerCheck();
+      } else if (window.fluxRealm?.onWindowPresented) {
+        unsubPresented = window.fluxRealm.onWindowPresented(() => {
+          triggerCheck();
+        });
+      }
+    };
+
+    void initCheck();
+
+    return () => {
+      cancelled = true;
+      if (delayTimer !== null) window.clearTimeout(delayTimer);
+      unsubPresented?.();
+    };
+  }, [loaded]);
+
   // Sync proxy, exclusions & interception state through the desktop bridge
   useEffect(() => {
     if (!loaded || !window.fluxRealm?.isElectron) return;
@@ -1724,7 +1817,7 @@ export default function App() {
           .filter((r) => r.enabled && r.ruleType === "extension")
           .map((r) => r.pattern),
         autoCaptureTorrentLinks: settings.autoCaptureTorrentLinks ?? true,
-        videoButtonStyle: settings.videoButtonStyle === "watermark" ? "watermark" : "tab",
+        videoButtonStyle: settings.videoButtonStyle === "tab" ? "tab" : "watermark",
         watermarkCorner: settings.watermarkCorner === "right" ? "right" : "left",
         videoTabTheme:
           settings.videoTabTheme === "light" || settings.videoTabTheme === "dark"
@@ -3593,12 +3686,30 @@ export default function App() {
             onCheckUpdates={() => setUpdateModalOpen(true)}
             hasUpdateAvailable={hasUpdateAvailable}
             wsConnected={wsConnected}
+            extensionConnected={extensionConnected}
             localPort10007Active={localPort10007Active}
             bridgePort={bridgePort}
             interceptionPaused={interceptionPaused}
             onToggleInterceptionPaused={() => setInterceptionPaused((p) => !p)}
             exclusions={exclusions}
             onSaveExclusions={handleSaveExclusionRules}
+          />
+
+          <ExtensionInstallModal
+            locale={settings.language}
+            isOpen={extensionInstallModalOpen}
+            extensionConnected={extensionConnected}
+            browsers={detectedBrowsers}
+            extensionDir={detectedExtensionDir}
+            isFirstRun={true}
+            onClose={() => setExtensionInstallModalOpen(false)}
+            onDontShowAgain={() => {
+              const next = { ...settingsRef.current, extensionOnboardingDone: true };
+              setSettings(next);
+              void realmDb.upsert("AppSettings", next).catch(() => {});
+              setExtensionInstallModalOpen(false);
+            }}
+            onRefreshBrowsers={refreshDetectedBrowsers}
           />
 
           <UpdateModal

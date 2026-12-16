@@ -40,7 +40,7 @@ impl Default for BridgeState {
             excluded_domains: Vec::new(),
             excluded_extensions: Vec::new(),
             auto_capture_torrent_links: true,
-            video_button_style: "tab".to_string(),
+            video_button_style: "watermark".to_string(),
             watermark_corner: "left".to_string(),
             video_tab_theme: "auto".to_string(),
             video_overlay_shape: "circle".to_string(),
@@ -329,6 +329,8 @@ pub struct AppState {
     pub proxy_config: Mutex<ProxyConfig>,
     pub local_port_10007_active: AtomicBool,
     pub bridge_port: AtomicU16,
+    pub last_extension_seen_ms: AtomicU64,
+    pub extension_ever_connected: AtomicBool,
     pub pending_incoming: Mutex<Vec<Value>>,
     pub extract_cache: Mutex<HashMap<String, ExtractCacheEntry>>,
     pub active_downloads: Mutex<HashMap<String, Arc<DownloadCtrl>>>,
@@ -371,7 +373,7 @@ impl AppState {
                     ".tmp".to_string(),
                 ],
                 auto_capture_torrent_links: true,
-                video_button_style: "tab".to_string(),
+                video_button_style: "watermark".to_string(),
                 watermark_corner: "left".to_string(),
                 video_tab_theme: "auto".to_string(),
                 video_overlay_shape: "circle".to_string(),
@@ -393,6 +395,8 @@ impl AppState {
             }),
             local_port_10007_active: AtomicBool::new(false),
             bridge_port: AtomicU16::new(0),
+            last_extension_seen_ms: AtomicU64::new(0),
+            extension_ever_connected: AtomicBool::new(false),
             pending_incoming: Mutex::new(Vec::new()),
             extract_cache: Mutex::new(HashMap::new()),
             active_downloads: Mutex::new(HashMap::new()),
@@ -541,6 +545,41 @@ impl AppState {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default()
+    }
+
+    pub fn current_epoch_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    pub fn is_extension_connected(&self) -> bool {
+        let last = self.last_extension_seen_ms.load(Ordering::Relaxed);
+        if last == 0 {
+            return false;
+        }
+        Self::current_epoch_ms().saturating_sub(last) <= 35_000
+    }
+
+    pub fn mark_extension_seen(&self, app: &AppHandle) {
+        let now = Self::current_epoch_ms();
+        let prev = self.last_extension_seen_ms.swap(now, Ordering::AcqRel);
+        self.extension_ever_connected.store(true, Ordering::Release);
+        let was_connected = prev != 0 && now.saturating_sub(prev) <= 35_000;
+        if !was_connected {
+            let port = self.bridge_port.load(Ordering::Relaxed);
+            let active = self.local_port_10007_active.load(Ordering::Relaxed);
+            let _ = app.emit(
+                "bridge:status",
+                serde_json::json!({
+                    "localPort10007Active": active,
+                    "bridgePort": if port > 0 { port } else { crate::bridge::BRIDGE_PORT_START },
+                    "extensionConnected": true,
+                    "extensionEverConnected": true,
+                }),
+            );
+        }
     }
 
     pub fn flush_store_sync(&self) {
@@ -709,6 +748,7 @@ pub fn present_main_window(app: &AppHandle) {
         let _ = win.show();
         let _ = win.set_focus();
         let _ = win.emit("telemetry:action", serde_json::json!({ "type": "resync" }));
+        let _ = win.emit("app:window-presented", ());
     }
 }
 

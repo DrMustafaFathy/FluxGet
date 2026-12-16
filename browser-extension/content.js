@@ -165,7 +165,7 @@ window.addEventListener("keyup", (e) => {
 
 let extensionPrefs = {
   autoCaptureTorrentLinks: true,
-  videoButtonStyle: "tab",
+  videoButtonStyle: "watermark",
   watermarkCorner: "left",
   videoTabTheme: "auto",
   videoTabCorner: "right",
@@ -241,7 +241,7 @@ function requestExtensionPrefsSync(force = false) {
     chrome.storage?.local?.get(
       {
         autoCaptureTorrentLinks: true,
-        videoButtonStyle: "tab",
+        videoButtonStyle: "watermark",
         watermarkCorner: "left",
         videoTabTheme: "auto",
         videoOverlayShape: "circle",
@@ -913,7 +913,7 @@ function isEligibleVideo(video) {
 
   const metrics = getVisibleRectMetrics(video);
   if (metrics.rect.width < 150 || metrics.rect.height < 95) return false;
-  if (metrics.visWidth < 150 || metrics.visHeight < 95) return false;
+  if (metrics.visWidth < 8 || metrics.visHeight < 8) return false;
 
   if (isDecorativeAnimation(video)) return false;
 
@@ -928,13 +928,6 @@ function isEligibleVideo(video) {
   if (!ON_PLATFORM && !hasSrc) return false;
   const minReadyState = IS_TIKTOK ? 0 : ON_PLATFORM ? 1 : 2;
   if (video.readyState < minReadyState) return false;
-
-  if (
-    !IS_TIKTOK &&
-    metrics.visWidth * metrics.visHeight < metrics.rect.width * metrics.rect.height * 0.45
-  ) {
-    return false;
-  }
 
   const onDedicatedPlatformPage = ON_PLATFORM && DEDICATED_VIDEO_ROUTE_REGEX.test(window.location.href);
   if (!onDedicatedPlatformPage && !IS_TIKTOK && !IS_RUSSIAN_SITE && isVideoOccluded(video, metrics)) return false;
@@ -1336,14 +1329,214 @@ function isSurfaceDarkForVideo(video) {
   return extensionPrefs.desktopTheme !== "light";
 }
 
+function hasVisibleOccluderPaint(el) {
+  if (!el) return false;
+  try {
+    const tag = (el.tagName || "").toUpperCase();
+    if (tag === "IFRAME" || tag === "IMG" || tag === "VIDEO" || tag === "CANVAS" || tag === "SVG") {
+      return true;
+    }
+    const role = (el.getAttribute?.("role") || "").toLowerCase();
+    if (role === "dialog" || role === "alertdialog" || role === "navigation" || role === "banner") {
+      return true;
+    }
+    const cs = window.getComputedStyle(el);
+    if (cs.display === "none" || cs.visibility === "hidden") return false;
+    if (parseFloat(cs.opacity || "1") <= 0.02) return false;
+    const bg = (cs.backgroundColor || "").trim().toLowerCase();
+    let hasBgColor = false;
+    if (bg && bg !== "transparent") {
+      const m = /^rgba?\(\s*[\d.]+\s*[,\s]\s*[\d.]+\s*[,\s]\s*[\d.]+(?:\s*[,/]\s*([\d.]+))?\s*\)$/i.exec(bg);
+      if (m) {
+        const a = m[1] !== undefined ? parseFloat(m[1]) : 1;
+        if (Number.isFinite(a) && a > 0.04) hasBgColor = true;
+      } else {
+        hasBgColor = true;
+      }
+    }
+    const hasBgImg = Boolean(cs.backgroundImage && cs.backgroundImage !== "none");
+    const hasBackdrop = Boolean(
+      (cs.backdropFilter && cs.backdropFilter !== "none") ||
+        (cs.webkitBackdropFilter && cs.webkitBackdropFilter !== "none")
+    );
+    const hasText = Boolean(el.childNodes && Array.from(el.childNodes).some((n) => n.nodeType === 3 && n.textContent && n.textContent.trim()));
+    return hasBgColor || hasBgImg || hasBackdrop || hasText;
+  } catch {
+    return false;
+  }
+}
+
+function findExternalOccluderAtPoint(x, y, video, playerEl, playerRect) {
+  if (x <= 0 || y <= 0 || x >= window.innerWidth || y >= window.innerHeight) {
+    return { occluded: true, el: null };
+  }
+  let stack;
+  try {
+    stack = document.elementsFromPoint(x, y);
+  } catch {
+    return { occluded: false, el: null };
+  }
+  if (!Array.isArray(stack) || stack.length === 0) {
+    return { occluded: false, el: null };
+  }
+
+  for (const hit of stack) {
+    if (!hit) continue;
+    if (hit === document.documentElement || hit === document.body) {
+      break;
+    }
+    if (hit.closest && (hit.closest(`#${PORTAL_ID}`) || hit.closest(".fluxget-external-bar"))) {
+      continue;
+    }
+    if (hit === video || video.contains(hit)) {
+      break;
+    }
+    if (playerEl && (hit === playerEl || playerEl.contains(hit))) {
+      break;
+    }
+    if (hit.contains(video)) {
+      // Nearest ancestor containing the video -> we've reached the video's layer
+      break;
+    }
+
+    // Ignore internal transparent overlay / compact player-control siblings wrapping the same player bounds
+    let insideCompactPlayerParent = false;
+    let p = video.parentElement;
+    for (let depth = 0; depth < 5 && p && p !== document.body && p !== document.documentElement; depth++) {
+      if (p.contains(hit)) {
+        try {
+          const pRect = p.getBoundingClientRect();
+          if (
+            pRect.width <= playerRect.width + 90 &&
+            pRect.height <= playerRect.height + 90
+          ) {
+            insideCompactPlayerParent = true;
+          }
+        } catch {}
+        break;
+      }
+      p = p.parentElement;
+    }
+    if (insideCompactPlayerParent) {
+      break;
+    }
+
+    if (hasVisibleOccluderPaint(hit)) {
+      return { occluded: true, el: hit };
+    }
+  }
+
+  return { occluded: false, el: null };
+}
+
+function computeOverlayVisibleClip(rawLeft, rawTop, barWidth, barHeight, visibleRect, video, playerEl, playerRect) {
+  let left = Math.max(rawLeft, visibleRect.left);
+  let top = Math.max(rawTop, visibleRect.top);
+  let right = Math.min(rawLeft + barWidth, visibleRect.right);
+  let bottom = Math.min(rawTop + barHeight, visibleRect.bottom);
+
+  if (right - left <= 2 || bottom - top <= 2) {
+    return { visible: false, clipTop: barHeight, clipRight: barWidth, clipBottom: barHeight, clipLeft: barWidth };
+  }
+
+  // Sample a 5x5 grid across the currently unclipped intersection to detect external covering elements
+  // (e.g. sticky headers, cookie banners, modals, sidebars) and clip/hide cleanly as part of the video.
+  const cols = 5;
+  const rows = 5;
+  let freeCount = 0;
+  let freeMinX = Infinity;
+  let freeMinY = Infinity;
+  let freeMaxX = -Infinity;
+  let freeMaxY = -Infinity;
+  const occluders = new Set();
+
+  const spanW = right - left;
+  const spanH = bottom - top;
+  for (let r = 0; r < rows; r++) {
+    const py = top + ((r + 0.5) / rows) * spanH;
+    for (let c = 0; c < cols; c++) {
+      const px = left + ((c + 0.5) / cols) * spanW;
+      const res = findExternalOccluderAtPoint(px, py, video, playerEl, playerRect);
+      if (res.occluded) {
+        if (res.el) occluders.add(res.el);
+      } else {
+        freeCount++;
+        if (px < freeMinX) freeMinX = px;
+        if (py < freeMinY) freeMinY = py;
+        if (px > freeMaxX) freeMaxX = px;
+        if (py > freeMaxY) freeMaxY = py;
+      }
+    }
+  }
+
+  if (freeCount === 0) {
+    return { visible: false, clipTop: barHeight, clipRight: barWidth, clipBottom: barHeight, clipLeft: barWidth };
+  }
+
+  if (occluders.size > 0) {
+    const stepX = spanW / cols;
+    const stepY = spanH / rows;
+    let exactApplied = false;
+    for (const occ of occluders) {
+      let er = null;
+      try {
+        er = occ.getBoundingClientRect();
+      } catch {}
+      if (!er) continue;
+      // Full horizontal band overlap -> exact vertical edge clip (e.g. sticky top navbar or bottom bar)
+      if (er.left <= left + 1.5 && er.right >= right - 1.5) {
+        if (er.top <= top + 1.5 && er.bottom > top) {
+          top = Math.max(top, er.bottom);
+          exactApplied = true;
+        }
+        if (er.bottom >= bottom - 1.5 && er.top < bottom) {
+          bottom = Math.min(bottom, er.top);
+          exactApplied = true;
+        }
+      }
+      // Full vertical band overlap -> exact horizontal edge clip (e.g. side drawer or floating sidebar)
+      if (er.top <= top + 1.5 && er.bottom >= bottom - 1.5) {
+        if (er.left <= left + 1.5 && er.right > left) {
+          left = Math.max(left, er.right);
+          exactApplied = true;
+        }
+        if (er.right >= right - 1.5 && er.left < right) {
+          right = Math.min(right, er.left);
+          exactApplied = true;
+        }
+      }
+    }
+    if (!exactApplied && freeCount < cols * rows) {
+      // Corner/irregular overlap fallback: snap clip bounds tightly to unoccluded grid span
+      left = Math.max(left, freeMinX - stepX * 0.5);
+      right = Math.min(right, freeMaxX + stepX * 0.5);
+      top = Math.max(top, freeMinY - stepY * 0.5);
+      bottom = Math.min(bottom, freeMaxY + stepY * 0.5);
+    }
+  }
+
+  if (right - left <= 2 || bottom - top <= 2) {
+    return { visible: false, clipTop: barHeight, clipRight: barWidth, clipBottom: barHeight, clipLeft: barWidth };
+  }
+
+  return {
+    visible: true,
+    clipTop: Math.max(0, top - rawTop),
+    clipRight: Math.max(0, rawLeft + barWidth - right),
+    clipBottom: Math.max(0, rawTop + barHeight - bottom),
+    clipLeft: Math.max(0, left - rawLeft),
+  };
+}
+
 function positionBarOutsideVideo(video, bar) {
   if (!video || !video.isConnected) {
     destroyFloatingBar(bar);
     return false;
   }
-  const styleMode = extensionPrefs.videoButtonStyle === "watermark" ? "watermark" : "tab";
+  const styleMode = extensionPrefs.videoButtonStyle === "tab" ? "tab" : "watermark";
   const cs = window.getComputedStyle(video);
   if (cs.display === "none" || cs.visibility === "hidden") {
+    bar.__closeTransientPopovers?.();
     bar.style.display = "none";
     return false;
   }
@@ -1358,9 +1551,10 @@ function positionBarOutsideVideo(video, bar) {
     !videoRect ||
     videoRect.width < 150 ||
     videoRect.height < 95 ||
-    videoMetrics.width < 150 ||
-    videoMetrics.height < 95
+    videoMetrics.width <= 0 ||
+    videoMetrics.height <= 0
   ) {
+    bar.__closeTransientPopovers?.();
     bar.style.display = "none";
     return false;
   }
@@ -1388,7 +1582,8 @@ function positionBarOutsideVideo(video, bar) {
     playerMetrics.rawRect.height >= 95
       ? playerMetrics
       : videoMetrics;
-  if (visibleRect.width < 150 || visibleRect.height < 95) {
+  if (visibleRect.width <= 0 || visibleRect.height <= 0) {
+    bar.__closeTransientPopovers?.();
     bar.style.display = "none";
     return false;
   }
@@ -1412,38 +1607,45 @@ function positionBarOutsideVideo(video, bar) {
 
   const defaultW = styleMode === "watermark" ? 32 : 152;
   const defaultH = styleMode === "watermark" ? 32 : 26;
-  const barWidth = bar.offsetWidth || defaultW;
-  const barHeight = bar.offsetHeight || defaultH;
+  const barWidth = bar.__getSurfaceSize?.().width || bar.offsetWidth || defaultW;
+  const barHeight = bar.__getSurfaceSize?.().height || bar.offsetHeight || defaultH;
   const topOffset = playerRect.height * 0.05;
   const sideOffset = playerRect.width * 0.04;
 
-  const minTop = Math.max(4, visibleRect.top + 4);
-  const maxTop = Math.max(
-    minTop,
-    Math.min(window.innerHeight - barHeight - 4, visibleRect.bottom - barHeight - 4)
-  );
-  const vpTop = Math.max(minTop, Math.min(maxTop, playerRect.top + topOffset));
+  // Strictly lock to the video player's own coordinates (never slide or clamp on scroll)
+  const rawTop = playerRect.top + topOffset;
+  const rawLeft =
+    effectiveCorner === "right"
+      ? playerRect.right - sideOffset - barWidth
+      : playerRect.left + sideOffset;
 
-  const minLeft = Math.max(4, visibleRect.left + 4);
-  const maxLeft = Math.max(
-    minLeft,
-    Math.min(window.innerWidth - barWidth - 4, visibleRect.right - barWidth - 4)
+  const clipRes = computeOverlayVisibleClip(
+    rawLeft,
+    rawTop,
+    barWidth,
+    barHeight,
+    visibleRect,
+    video,
+    playerEl,
+    playerRect
   );
-  if (effectiveCorner === "right") {
-    const rightAnchor = Math.max(
-      minLeft + barWidth,
-      Math.min(window.innerWidth - 4, Math.min(visibleRect.right - 4, playerRect.right - sideOffset))
-    );
-    const vpLeft = Math.max(minLeft, Math.min(maxLeft, rightAnchor - barWidth));
-    bar.style.top = `${Math.round(vpTop)}px`;
-    bar.style.left = `${Math.round(vpLeft)}px`;
-    bar.style.transform = "none";
-  } else {
-    const vpLeft = Math.max(minLeft, Math.min(maxLeft, playerRect.left + sideOffset));
-    bar.style.top = `${Math.round(vpTop)}px`;
-    bar.style.left = `${Math.round(vpLeft)}px`;
-    bar.style.transform = "none";
+
+  if (!clipRes.visible) {
+    bar.__closeTransientPopovers?.();
+    bar.style.display = "none";
+    return false;
   }
+
+  bar.style.top = `${Math.round(rawTop)}px`;
+  bar.style.left = `${Math.round(rawLeft)}px`;
+  bar.style.transform = "none";
+  bar.__setClipInsets?.(
+    clipRes.clipTop,
+    clipRes.clipRight,
+    clipRes.clipBottom,
+    clipRes.clipLeft
+  );
+
   if (menu) {
     menu.style.top = `${barHeight + 6}px`;
     if (effectiveCorner === "right") {
@@ -1712,15 +1914,13 @@ function resolveVideoPageUrl(video, pageMeta) {
 function pickLargestVisibleVideo(videos) {
   let best = null;
   let bestArea = 0;
-  const isTabMode = extensionPrefs.videoButtonStyle !== "watermark";
   for (const v of videos) {
     if (!v.isConnected || v.dataset.fluxgetDismissed === "1" || !isVideoAllowedInFullscreen(v)) continue;
     const cs = window.getComputedStyle(v);
     if (cs.display === "none" || cs.visibility === "hidden") continue;
     const m = getVisibleRectMetrics(v);
-    if (m.rect.width < 150 || m.rect.height < 95 || m.visWidth < 150 || m.visHeight < 95) continue;
+    if (m.rect.width < 150 || m.rect.height < 95 || m.visWidth < 8 || m.visHeight < 8) continue;
     const area = m.visWidth * m.visHeight;
-    if (!isTabMode && !IS_TIKTOK && area < m.rect.width * m.rect.height * 0.3) continue;
     if (area > bestArea) {
       best = v;
       bestArea = area;
@@ -2064,13 +2264,13 @@ function createNonIntrusiveVideoBar(initialVideo) {
   let isDownloading = false;
   let barHovered = false;
   let bestQualityLabel = "Best";
-  let lastVisualState = { mode: "tab", isDark: true, inward: false, corner: "right" };
+  let lastVisualState = { mode: "watermark", isDark: true, inward: false, corner: "left" };
   const localProbeCache = new Map();
 
   const wrapper = document.createElement("div");
   wrapper.className = "fluxget-external-bar";
   wrapper.style.cssText =
-    "position:fixed;z-index:2147483647;pointer-events:auto;display:none;align-items:center;overflow:visible;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;direction:ltr;opacity:1;";
+    "position:fixed;z-index:2147483647;pointer-events:none;display:none;align-items:center;overflow:visible;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;direction:ltr;opacity:1;";
   wrapper.__video = initialVideo;
   wrapper.__container = resolvePlayerContainerElement(initialVideo) || getVideoContainer(initialVideo);
   wrapper.__isDestroyed = () => barDestroyed;
@@ -2436,6 +2636,22 @@ function createNonIntrusiveVideoBar(initialVideo) {
     if (currentVideo && currentVideo.isConnected) {
       positionBarOutsideVideo(currentVideo, wrapper);
     }
+  };
+  wrapper.__getSurfaceSize = () => ({
+    width: surfaceShell.offsetWidth,
+    height: surfaceShell.offsetHeight,
+  });
+  wrapper.__setClipInsets = (top, right, bottom, left) => {
+    const val =
+      top <= 0.5 && right <= 0.5 && bottom <= 0.5 && left <= 0.5
+        ? "none"
+        : `inset(${top.toFixed(1)}px ${right.toFixed(1)}px ${bottom.toFixed(1)}px ${left.toFixed(1)}px)`;
+    surfaceShell.style.clipPath = val;
+    surfaceShell.style.webkitClipPath = val;
+  };
+  wrapper.__closeTransientPopovers = () => {
+    closeMenuReset();
+    closeHideContextPill();
   };
   applyAppearance(lastVisualState);
 

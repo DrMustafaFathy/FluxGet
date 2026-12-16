@@ -149,6 +149,8 @@ fn bridge_get_status(state: TauriState<'_, Arc<AppState>>) -> Value {
     json!({
         "localPort10007Active": active,
         "bridgePort": if port > 0 { port } else { BRIDGE_PORT_START },
+        "extensionConnected": state.is_extension_connected(),
+        "extensionEverConnected": state.extension_ever_connected.load(Ordering::Relaxed),
     })
 }
 
@@ -291,6 +293,371 @@ fn app_open_extension_folder(app: AppHandle) -> bool {
     } else {
         false
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DetectedBrowserInfo {
+    id: String,
+    name: String,
+    executable_path: String,
+    extensions_url: String,
+    supports_unpacked: bool,
+    extension_installed: bool,
+}
+
+fn clean_extension_dir_string(app: &AppHandle) -> String {
+    let dir = resolve_extension_folder(app);
+    let raw = std::fs::canonicalize(&dir)
+        .unwrap_or(dir)
+        .to_string_lossy()
+        .to_string();
+    #[cfg(target_os = "windows")]
+    {
+        raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        raw
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn find_windows_browser_exe(exe_name: &str, candidate_paths: &[PathBuf]) -> Option<String> {
+    for p in candidate_paths {
+        if p.is_file() {
+            return Some(p.to_string_lossy().to_string());
+        }
+    }
+    let subkeys = [
+        format!(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{}", exe_name),
+        format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\{}", exe_name),
+        format!(r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\{}", exe_name),
+    ];
+    for key in &subkeys {
+        if let Some(raw) = query_reg_value(key, None) {
+            let trimmed = raw.trim().trim_matches('"').to_string();
+            if !trimmed.is_empty() && Path::new(&trimmed).is_file() {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn chromium_pref_has_fluxget(pref_path: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(pref_path) else {
+        return false;
+    };
+    if !raw.contains("fnjdkdlomcibgjgomifipnhghfeohblf") {
+        return false;
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+        if let Some(ext) = val
+            .get("extensions")
+            .and_then(|e| e.get("settings"))
+            .and_then(|s| s.get("fnjdkdlomcibgjgomifipnhghfeohblf"))
+        {
+            return ext.is_object();
+        }
+    }
+    true
+}
+
+#[cfg(target_os = "windows")]
+fn chromium_user_data_has_fluxget(user_data_root: &Path) -> bool {
+    if !user_data_root.is_dir() {
+        return false;
+    }
+    for file_name in ["Preferences", "Secure Preferences"] {
+        let direct = user_data_root.join(file_name);
+        if direct.is_file() && chromium_pref_has_fluxget(&direct) {
+            return true;
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(user_data_root) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name == "Default"
+            || name.starts_with("Profile ")
+            || name == "Opera Stable"
+            || name == "Opera GX Stable"
+        {
+            for file_name in ["Preferences", "Secure Preferences"] {
+                let fp = p.join(file_name);
+                if fp.is_file() && chromium_pref_has_fluxget(&fp) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn firefox_profiles_have_fluxget(profiles_root: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(profiles_root) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let ext_json = entry.path().join("extensions.json");
+        if ext_json.is_file() {
+            if let Ok(raw) = std::fs::read_to_string(&ext_json) {
+                if raw.contains("fluxget@fluxget.app") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn detect_installed_browsers_internal() -> Vec<DetectedBrowserInfo> {
+    #[cfg(target_os = "windows")]
+    {
+        let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
+        let pf86 = std::env::var("ProgramFiles(x86)")
+            .unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
+        let local_app = std::env::var("LOCALAPPDATA").unwrap_or_default();
+        let roaming_app = std::env::var("APPDATA").unwrap_or_default();
+
+        let specs: Vec<(&str, &str, &str, &str, Vec<PathBuf>, PathBuf, bool)> = vec![
+            (
+                "chrome",
+                "Google Chrome",
+                "chrome.exe",
+                "chrome://extensions",
+                vec![
+                    PathBuf::from(&pf).join("Google\\Chrome\\Application\\chrome.exe"),
+                    PathBuf::from(&pf86).join("Google\\Chrome\\Application\\chrome.exe"),
+                    PathBuf::from(&local_app).join("Google\\Chrome\\Application\\chrome.exe"),
+                ],
+                PathBuf::from(&local_app).join("Google\\Chrome\\User Data"),
+                false,
+            ),
+            (
+                "edge",
+                "Microsoft Edge",
+                "msedge.exe",
+                "edge://extensions",
+                vec![
+                    PathBuf::from(&pf86).join("Microsoft\\Edge\\Application\\msedge.exe"),
+                    PathBuf::from(&pf).join("Microsoft\\Edge\\Application\\msedge.exe"),
+                    PathBuf::from(&local_app).join("Microsoft\\Edge\\Application\\msedge.exe"),
+                ],
+                PathBuf::from(&local_app).join("Microsoft\\Edge\\User Data"),
+                false,
+            ),
+            (
+                "brave",
+                "Brave",
+                "brave.exe",
+                "brave://extensions",
+                vec![
+                    PathBuf::from(&pf).join("BraveSoftware\\Brave-Browser\\Application\\brave.exe"),
+                    PathBuf::from(&pf86).join("BraveSoftware\\Brave-Browser\\Application\\brave.exe"),
+                    PathBuf::from(&local_app).join("BraveSoftware\\Brave-Browser\\Application\\brave.exe"),
+                ],
+                PathBuf::from(&local_app).join("BraveSoftware\\Brave-Browser\\User Data"),
+                false,
+            ),
+            (
+                "opera",
+                "Opera",
+                "opera.exe",
+                "opera://extensions",
+                vec![
+                    PathBuf::from(&local_app).join("Programs\\Opera\\opera.exe"),
+                    PathBuf::from(&local_app).join("Programs\\Opera GX\\opera.exe"),
+                    PathBuf::from(&pf).join("Opera\\opera.exe"),
+                ],
+                PathBuf::from(&roaming_app).join("Opera Software"),
+                false,
+            ),
+            (
+                "vivaldi",
+                "Vivaldi",
+                "vivaldi.exe",
+                "vivaldi://extensions",
+                vec![
+                    PathBuf::from(&local_app).join("Vivaldi\\Application\\vivaldi.exe"),
+                    PathBuf::from(&pf).join("Vivaldi\\Application\\vivaldi.exe"),
+                ],
+                PathBuf::from(&local_app).join("Vivaldi\\User Data"),
+                false,
+            ),
+            (
+                "firefox",
+                "Mozilla Firefox",
+                "firefox.exe",
+                "about:debugging#/runtime/this-firefox",
+                vec![
+                    PathBuf::from(&pf).join("Mozilla Firefox\\firefox.exe"),
+                    PathBuf::from(&pf86).join("Mozilla Firefox\\firefox.exe"),
+                ],
+                PathBuf::from(&roaming_app).join("Mozilla\\Firefox\\Profiles"),
+                true,
+            ),
+        ];
+
+        let mut list = Vec::new();
+        for (id, name, exe_name, ext_url, paths, profile_root, is_ff) in specs {
+            if let Some(exe_path) = find_windows_browser_exe(exe_name, &paths) {
+                let installed = if is_ff {
+                    firefox_profiles_have_fluxget(&profile_root)
+                } else {
+                    chromium_user_data_has_fluxget(&profile_root)
+                };
+                list.push(DetectedBrowserInfo {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    executable_path: exe_path,
+                    extensions_url: ext_url.to_string(),
+                    supports_unpacked: true,
+                    extension_installed: installed,
+                });
+            }
+        }
+        list
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Vec::new()
+    }
+}
+
+#[tauri::command]
+fn app_detect_browsers(app: AppHandle) -> Value {
+    let ext_dir = clean_extension_dir_string(&app);
+    let browsers = detect_installed_browsers_internal();
+    json!({
+        "extensionDir": ext_dir,
+        "browsers": browsers,
+    })
+}
+
+fn open_or_update_ext_helper_window(app: &AppHandle, browser_id: &str) -> Result<(), String> {
+    let url_str = format!("index.html?popup=ext-helper&browser={}", browser_id);
+    let win_w_dp = 396.0_f64;
+    let win_h_dp = 318.0_f64;
+
+    let mon_opt = resolve_default_popup_monitor(app, None);
+    let coords_opt = monitor_work_area_rect(mon_opt.as_ref()).map(|(wa_x, wa_y, wa_w, wa_h, sf)| {
+        let margin_px = (18.0 * sf).round() as i32;
+        let w_px = (win_w_dp * sf).round() as i32;
+        let h_px = (win_h_dp * sf).round() as i32;
+        let x_px = (wa_x + wa_w - w_px - margin_px).max(wa_x + 8);
+        let y_px = (wa_y + wa_h - h_px - margin_px).max(wa_y + 8);
+        (x_px, y_px, sf)
+    });
+
+    if let Some(existing) = app.get_webview_window("popup-ext-helper") {
+        if let Some((x_px, y_px, _)) = coords_opt {
+            let _ = existing.set_position(PhysicalPosition::new(x_px, y_px));
+        }
+        let _ = existing.emit("ext-helper:browser", json!({ "browser": browser_id }));
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        #[cfg(target_os = "windows")]
+        win32::place_above_noactivate(&existing);
+        return Ok(());
+    }
+
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        "popup-ext-helper",
+        WebviewUrl::App(url_str.into()),
+    )
+    .title("FluxGet Extension Setup")
+    .inner_size(win_w_dp, win_h_dp)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .resizable(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focused(false)
+    .visible(false);
+
+    if let Some((x_px, y_px, sf)) = coords_opt {
+        builder = builder.position((x_px as f64) / sf, (y_px as f64) / sf);
+    }
+
+    let win = builder.build().map_err(|e| e.to_string())?;
+    let _ = win.show();
+    #[cfg(target_os = "windows")]
+    win32::place_above_noactivate(&win);
+    Ok(())
+}
+
+#[tauri::command]
+async fn app_launch_extension_setup(
+    app: AppHandle,
+    browser_id: String,
+    open_folder: Option<bool>,
+) -> Result<Value, String> {
+    let ext_dir = clean_extension_dir_string(&app);
+    if ext_dir.is_empty() || !Path::new(&ext_dir).exists() {
+        return Err("Extension folder not found".to_string());
+    }
+
+    let _ = arboard::Clipboard::new().and_then(|mut cb| cb.set_text(ext_dir.clone()));
+
+    let browsers = detect_installed_browsers_internal();
+    let target_opt = browsers
+        .iter()
+        .find(|b| b.id.eq_ignore_ascii_case(&browser_id))
+        .cloned()
+        .or_else(|| browsers.first().cloned());
+
+    let (resolved_id, browser_name, extensions_url) = if let Some(b) = target_opt {
+        let _ = std::process::Command::new(&b.executable_path)
+            .arg(&b.extensions_url)
+            .spawn();
+        (b.id, b.name, b.extensions_url)
+    } else {
+        let _ = open_path_os(&ext_dir);
+        (
+            "manual".to_string(),
+            "Browser".to_string(),
+            "chrome://extensions".to_string(),
+        )
+    };
+
+    if open_folder.unwrap_or(false) {
+        let _ = open_path_os(&ext_dir);
+    }
+
+    let app_clone = app.clone();
+    let helper_browser = resolved_id.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(320)).await;
+        let _ = open_or_update_ext_helper_window(&app_clone, &helper_browser);
+    });
+
+    Ok(json!({
+        "ok": true,
+        "copiedPath": ext_dir,
+        "browserId": resolved_id,
+        "browserName": browser_name,
+        "extensionsUrl": extensions_url,
+    }))
+}
+
+#[tauri::command]
+fn ext_helper_close(app: AppHandle) -> bool {
+    if let Some(win) = app.get_webview_window("popup-ext-helper") {
+        let _ = win.close();
+        return true;
+    }
+    false
 }
 
 #[cfg(target_os = "windows")]
@@ -580,7 +947,7 @@ fn app_set_autostart(enabled: bool) -> bool {
             let Ok(exe_path) = std::env::current_exe() else {
                 return false;
             };
-            let cmd_val = format!("\"{}\"", exe_path.to_string_lossy());
+            let cmd_val = format!("\"{}\" --startup", exe_path.to_string_lossy());
             return hidden_reg_output(&[
                 "add",
                 RUN_KEY,
@@ -604,6 +971,28 @@ fn app_set_autostart(enabled: bool) -> bool {
         let _ = enabled;
         false
     }
+}
+
+fn ensure_autostart_startup_arg() {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(val) = query_reg_value(
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            Some("FluxGet"),
+        ) {
+            let lower = val.to_ascii_lowercase();
+            if !lower.contains("--startup") && !lower.contains("--minimized") {
+                let _ = app_set_autostart(true);
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn app_was_started_in_background() -> bool {
+    std::env::args()
+        .skip(1)
+        .any(|a| a.eq_ignore_ascii_case("--startup") || a.eq_ignore_ascii_case("--minimized"))
 }
 
 fn handle_cli_launch_args(
@@ -1633,6 +2022,13 @@ fn clipboard_read_text() -> String {
     arboard::Clipboard::new()
         .and_then(|mut cb| cb.get_text())
         .unwrap_or_default()
+}
+
+#[tauri::command]
+fn clipboard_write_text(text: String) -> bool {
+    arboard::Clipboard::new()
+        .and_then(|mut cb| cb.set_text(text))
+        .is_ok()
 }
 
 fn apply_window_vibrancy(window: &WebviewWindow, dark: bool) {
@@ -4358,7 +4754,10 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             let st = app.state::<Arc<AppState>>().inner().clone();
             let handled_link = handle_cli_launch_args(app, &st, &args, false);
-            if !handled_link {
+            let bg_arg = args.iter().any(|a| {
+                a.eq_ignore_ascii_case("--startup") || a.eq_ignore_ascii_case("--minimized")
+            });
+            if !handled_link && !bg_arg {
                 present_main_window(app);
             }
         }))
@@ -4383,11 +4782,18 @@ pub fn run() {
             app_state.init_session_token();
 
             register_fluxget_protocol_keys(false, false);
+            ensure_autostart_startup_arg();
             let launch_args: Vec<String> = std::env::args().skip(1).collect();
+            let startup_background = launch_args.iter().any(|a| {
+                a.eq_ignore_ascii_case("--startup") || a.eq_ignore_ascii_case("--minimized")
+            });
             handle_cli_launch_args(app.handle(), &app_state, &launch_args, true);
 
             if let Some(window) = app.get_webview_window("main") {
                 apply_window_vibrancy(&window, app_state.popup_theme_dark.load(Ordering::Relaxed));
+                if !startup_background {
+                    present_main_window(app.handle());
+                }
             }
 
             let open_item =
@@ -4515,8 +4921,12 @@ pub fn run() {
             app_get_default_paths,
             app_get_version,
             app_present_window,
+            app_was_started_in_background,
             app_quit,
             app_open_extension_folder,
+            app_detect_browsers,
+            app_launch_extension_setup,
+            ext_helper_close,
             app_check_magnet_handler,
             app_register_magnet_handler,
             app_unregister_magnet_handler,
@@ -4546,6 +4956,7 @@ pub fn run() {
             shell_check_file_exists,
             system_post_action,
             clipboard_read_text,
+            clipboard_write_text,
             window_set_theme,
             window_get_theme,
             mini_window_set_snapshot,

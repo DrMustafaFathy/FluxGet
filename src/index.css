@@ -22,6 +22,16 @@
     padding: 0;
     font-family: var(--font-sans);
     overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  input,
+  textarea,
+  [contenteditable="true"],
+  [contenteditable=""] {
+    user-select: text;
+    -webkit-user-select: text;
   }
 
   /* Tauri transparent window outer shell stays transparent so rounded corners & frameless rail edges stay clean */

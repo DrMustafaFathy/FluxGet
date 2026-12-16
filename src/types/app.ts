@@ -186,6 +186,17 @@ export interface AppSettings {
   watermarkCorner?: "left" | "right";
   videoTabTheme?: VideoTabTheme;
   videoOverlayShape?: VideoOverlayShape;
+  videoOverlayDefaultMigrated?: boolean;
+  extensionOnboardingDone?: boolean;
+}
+
+export interface DetectedBrowserInfo {
+  id: string;
+  name: string;
+  executablePath: string;
+  extensionsUrl: string;
+  supportsUnpacked: boolean;
+  extensionInstalled: boolean;
 }
 
 export interface ExclusionRule {

@@ -11,6 +11,7 @@ import "@fontsource/jetbrains-mono/400.css";
 import "@fontsource/jetbrains-mono/500.css";
 import "@fontsource/jetbrains-mono/600.css";
 import App from "./App.tsx";
+import { ExtensionHelperPopup } from "./components/ExtensionHelperPopup";
 import { InstallerApp } from "./components/InstallerApp";
 import { MiniDismissTarget } from "./components/MiniDismissTarget";
 import { MiniWindowPopup } from "./components/MiniWindowPopup";
@@ -27,6 +28,7 @@ const popupMode = searchParams.get("popup");
 const isMiniPopup = popupMode === "mini";
 const isMiniDismissPopup = popupMode === "mini-dismiss";
 const isTelemetryPopup = popupMode === "telemetry";
+const isExtHelperPopup = popupMode === "ext-helper";
 
 if (isInstallerMode) {
   createRoot(document.getElementById("root")!).render(<InstallerApp />);
@@ -35,7 +37,9 @@ if (isInstallerMode) {
     .catch(() => {})
     .finally(() => {
       createRoot(document.getElementById("root")!).render(
-        isMiniDismissPopup ? (
+        isExtHelperPopup ? (
+          <ExtensionHelperPopup />
+        ) : isMiniDismissPopup ? (
           <MiniDismissTarget />
         ) : isMiniPopup ? (
           <MiniWindowPopup />

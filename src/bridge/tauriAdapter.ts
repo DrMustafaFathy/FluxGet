@@ -1,5 +1,6 @@
 import {
   AppSettings,
+  DetectedBrowserInfo,
   Locale,
   NetworkInterfaceInfo,
   SegmentProgress,
@@ -72,14 +73,34 @@ export async function initDesktopBridge(): Promise<void> {
     onIncomingWebSocketTask: (cb: (payload: unknown) => void) =>
       subscribeEvent<unknown>("ws:incoming-download", cb),
 
-    onBridgeStatus: (cb: (payload: { localPort10007Active: boolean; bridgePort?: number }) => void) =>
-      subscribeEvent<{ localPort10007Active: boolean; bridgePort?: number }>("bridge:status", cb),
+    onBridgeStatus: (
+      cb: (payload: {
+        localPort10007Active: boolean;
+        bridgePort?: number;
+        extensionConnected?: boolean;
+        extensionEverConnected?: boolean;
+      }) => void
+    ) =>
+      subscribeEvent<{
+        localPort10007Active: boolean;
+        bridgePort?: number;
+        extensionConnected?: boolean;
+        extensionEverConnected?: boolean;
+      }>("bridge:status", cb),
 
     onTrayPauseAll: (cb: () => void) =>
       subscribeEvent<void>("tray:pause-all", () => cb()),
 
+    onWindowPresented: (cb: () => void) =>
+      subscribeEvent<void>("app:window-presented", () => cb()),
+
     getBridgeStatus: () =>
-      invoke<{ localPort10007Active: boolean; bridgePort?: number }>("bridge_get_status"),
+      invoke<{
+        localPort10007Active: boolean;
+        bridgePort?: number;
+        extensionConnected?: boolean;
+        extensionEverConnected?: boolean;
+      }>("bridge_get_status"),
 
     consumePendingIncomingTasks: () =>
       invoke<unknown[]>("bridge_consume_pending"),
@@ -96,9 +117,30 @@ export async function initDesktopBridge(): Promise<void> {
 
     presentWindow: () => invoke<boolean>("app_present_window"),
 
+    wasStartedInBackground: () => invoke<boolean>("app_was_started_in_background"),
+
     quitApp: () => invoke<boolean>("app_quit"),
 
     openExtensionFolder: () => invoke<boolean>("app_open_extension_folder"),
+
+    detectBrowsers: () =>
+      invoke<{ extensionDir: string; browsers: DetectedBrowserInfo[] }>(
+        "app_detect_browsers"
+      ),
+
+    launchExtensionSetup: (params: { browserId: string; openFolder?: boolean }) =>
+      invoke<{
+        ok: boolean;
+        copiedPath?: string;
+        browserName?: string;
+        extensionsUrl?: string;
+        error?: string;
+      }>("app_launch_extension_setup", {
+        browserId: params.browserId,
+        openFolder: params.openFolder ?? false,
+      }),
+
+    closeExtensionHelper: () => invoke<boolean>("ext_helper_close"),
 
     notifyNative: (payload) =>
       invoke<boolean>("app_notify", {
@@ -217,6 +259,9 @@ export async function initDesktopBridge(): Promise<void> {
 
     readClipboardText: () =>
       invoke<string>("clipboard_read_text"),
+
+    writeClipboardText: (text: string) =>
+      invoke<boolean>("clipboard_write_text", { text }),
 
     startTorrentDownload: (params) =>
       invoke<{ ok: boolean; engine: "aria2c" | "fallback"; error?: string }>(

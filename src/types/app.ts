@@ -140,6 +140,7 @@ export interface DownloadTask {
   userAgent?: string;
   origin?: string;
   allowOverwrite?: boolean;
+  mimeType?: string;
 }
 
 export type UiVariant = "precision" | "split" | "fluent";

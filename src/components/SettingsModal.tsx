@@ -1190,8 +1190,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           }
                           description={
                             isAr
-                              ? "اقتراح بدء التنزيل عند نسخ رابط تحميل مباشر إلى الحافظة."
-                              : "Prompt to download when copying direct download links to clipboard."
+                              ? "إضافة الرابط المنسوخ تلقائياً في خانة الإدخال عند فتح نافذة إضافة تحميل."
+                              : "Automatically fill the copied link into the URL input when opening Add Download."
                           }
                           checked={draft.clipboardMonitorEnabled ?? true}
                           onChange={(checked) =>

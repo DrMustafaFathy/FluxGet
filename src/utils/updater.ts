@@ -1,5 +1,5 @@
 export const APP_VERSION = "1.0.0";
-export const GITHUB_REPO = "mosalah15/FluxGet";
+export const GITHUB_REPO = "DrMustafaFathy/FluxGet";
 export const GITHUB_RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases`;
 
 export interface UpdateCheckResult {
@@ -76,10 +76,60 @@ interface GitHubAsset {
   digest?: string;
 }
 
+interface GitHubRelease {
+  tag_name?: string;
+  name?: string;
+  body?: string;
+  draft?: boolean;
+  prerelease?: boolean;
+  published_at?: string;
+  html_url?: string;
+  assets?: GitHubAsset[];
+}
+
 export function parseAssetSha256Digest(rawDigest: string | undefined): string | undefined {
   if (!rawDigest || typeof rawDigest !== "string") return undefined;
   const cleaned = rawDigest.trim().replace(/^sha256:/i, "").trim().toLowerCase();
   return /^[0-9a-f]{64}$/.test(cleaned) ? cleaned : undefined;
+}
+
+function buildUpdateResultFromRelease(
+  data: GitHubRelease,
+  currentVersion: string
+): UpdateCheckResult {
+  const rawVer = data.tag_name || data.name || currentVersion;
+  const latestVersion = normalizeVersion(rawVer);
+  const assets = Array.isArray(data.assets) ? data.assets : [];
+
+  // Prefer fluxget-setup-*.exe, then fall back to any .exe release asset on trusted GitHub hosts
+  const preferredAsset =
+    assets.find((a) => /^fluxget-setup-.*\.exe$/i.test((a.name || "").trim())) ||
+    assets.find((a) => /\.exe$/i.test((a.name || "").trim()));
+
+  const safeDownloadUrl = sanitizeTrustedGitHubUrl(preferredAsset?.browser_download_url);
+  const safeSha256 = safeDownloadUrl ? parseAssetSha256Digest(preferredAsset?.digest) : undefined;
+  const safeHtmlUrl = sanitizeTrustedGitHubUrl(data.html_url) || GITHUB_RELEASES_PAGE;
+
+  return {
+    ok: true,
+    currentVersion,
+    latestVersion,
+    hasUpdate: compareVersions(latestVersion, currentVersion) > 0,
+    releaseName: data.name || `FluxGet v${latestVersion}`,
+    releaseNotes: data.body || "",
+    publishedAt: data.published_at,
+    downloadUrl: safeDownloadUrl,
+    downloadFileName: safeDownloadUrl ? preferredAsset?.name : undefined,
+    sha256: safeSha256,
+    htmlUrl: safeHtmlUrl,
+  };
+}
+
+const STABLE_RELEASE_TAG_RE = /^v?\d+\.\d+\.\d+$/;
+
+function isStableRelease(release: GitHubRelease | undefined): release is GitHubRelease {
+  if (!release || release.draft || release.prerelease) return false;
+  return STABLE_RELEASE_TAG_RE.test((release.tag_name || "").trim());
 }
 
 export async function checkForFluxGetUpdate(
@@ -95,62 +145,36 @@ export async function checkForFluxGetUpdate(
       signal: ctrl.signal,
     });
 
-    if (res.status === 404) {
-      // Fallback to tags if no formal GitHub release is published yet
-      const tagsRes = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/tags?per_page=1`, {
-        headers: { Accept: "application/vnd.github+json" },
-        signal: ctrl.signal,
-      });
-      if (tagsRes.ok) {
-        const tags = (await tagsRes.json()) as Array<{ name?: string }>;
-        const latestTag = normalizeVersion(tags?.[0]?.name || currentVersion);
-        return {
-          ok: true,
-          currentVersion,
-          latestVersion: latestTag,
-          hasUpdate: compareVersions(latestTag, currentVersion) > 0,
-          htmlUrl: GITHUB_RELEASES_PAGE,
-        };
+    if (res.ok) {
+      const data = (await res.json()) as GitHubRelease;
+      if (isStableRelease(data)) {
+        return buildUpdateResultFromRelease(data, currentVersion);
       }
-    }
-
-    if (!res.ok) {
+    } else if (res.status !== 404) {
       throw new Error(`HTTP ${res.status}`);
     }
 
-    const data = (await res.json()) as {
-      tag_name?: string;
-      name?: string;
-      body?: string;
-      published_at?: string;
-      html_url?: string;
-      assets?: GitHubAsset[];
-    };
-
-    const latestVersion = normalizeVersion(data.tag_name || data.name || currentVersion);
-    const assets = Array.isArray(data.assets) ? data.assets : [];
-
-    // Strict installer matching: only accept fluxget-setup-*.exe from trusted GitHub release hosts
-    const preferredAsset = assets.find((a) =>
-      /^fluxget-setup-.*\.exe$/i.test((a.name || "").trim())
-    );
-
-    const safeDownloadUrl = sanitizeTrustedGitHubUrl(preferredAsset?.browser_download_url);
-    const safeSha256 = safeDownloadUrl ? parseAssetSha256Digest(preferredAsset?.digest) : undefined;
-    const safeHtmlUrl = sanitizeTrustedGitHubUrl(data.html_url) || GITHUB_RELEASES_PAGE;
+    // Fallback: inspect published releases and pick ONLY the newest stable vX.Y.Z non-prerelease
+    const listRes = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=20`, {
+      headers: { Accept: "application/vnd.github+json" },
+      signal: ctrl.signal,
+    });
+    if (listRes.ok) {
+      const releases = (await listRes.json()) as GitHubRelease[];
+      const stable = (Array.isArray(releases) ? releases : []).filter((r) => isStableRelease(r));
+      stable.sort((a, b) => compareVersions(b.tag_name || "", a.tag_name || ""));
+      const picked = stable[0];
+      if (picked) {
+        return buildUpdateResultFromRelease(picked, currentVersion);
+      }
+    }
 
     return {
       ok: true,
       currentVersion,
-      latestVersion,
-      hasUpdate: compareVersions(latestVersion, currentVersion) > 0,
-      releaseName: data.name || `FluxGet v${latestVersion}`,
-      releaseNotes: data.body || "",
-      publishedAt: data.published_at,
-      downloadUrl: safeDownloadUrl,
-      downloadFileName: safeDownloadUrl ? preferredAsset?.name : undefined,
-      sha256: safeSha256,
-      htmlUrl: safeHtmlUrl,
+      latestVersion: currentVersion,
+      hasUpdate: false,
+      htmlUrl: GITHUB_RELEASES_PAGE,
     };
   } catch (err) {
     return {

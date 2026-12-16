@@ -130,34 +130,6 @@ function isScheduleJobActiveNow(job: ScheduleJob, now: Date): boolean {
   return curMin >= startMin || curMin < stopMin;
 }
 
-function isMonitorableClipboardUrl(raw: string): boolean {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 2048 || /[\r\n\s]/.test(trimmed)) return false;
-  if (isTorrentOrMagnetInput(trimmed)) return true;
-  if (!/^https?:\/\/[^\s"'<>]+$/i.test(trimmed)) return false;
-
-  const withoutHash = trimmed.split("#")[0];
-  const lower = withoutHash.toLowerCase();
-  const pathPart = lower.split("?")[0];
-
-  const extMatch = /\.(zip|rar|7z|tar|gz|bz2|xz|iso|img|exe|msi|dmg|pkg|deb|rpm|appimage|apk|mp4|mkv|webm|avi|mov|flv|m4v|mp3|flac|wav|m4a|aac|ogg|pdf|docx?|xlsx?|pptx?|epub|torrent|m3u8)$/i;
-  if (extMatch.test(pathPart)) return true;
-
-  if (
-    /youtube\.com\/(watch|playlist|shorts)|youtu\.be\/|vimeo\.com\/\d+|soundcloud\.com\/|dailymotion\.com\/video|dai\.ly\/|facebook\.com\/.*(video|reel|watch)|fb\.watch\/|instagram\.com\/(reel|reels|p|tv)\/|(x|twitter)\.com\/.*\/status|tiktok\.com\/.*video/i.test(
-      withoutHash
-    )
-  ) {
-    return true;
-  }
-
-  if (/[?&](download|file|filename)=/i.test(lower) || /\/download(\/|$)/i.test(pathPart)) {
-    return true;
-  }
-
-  return false;
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -254,6 +226,19 @@ function parseIncomingDownloadPayload(raw: Record<string, unknown>): IncomingPro
   const subtitleUrls = Array.isArray(raw.subtitleUrls)
     ? raw.subtitleUrls.filter((u): u is string => typeof u === "string" && /^https?:\/\//i.test(u))
     : undefined;
+  const validCategorySet = new Set<DownloadCategory>([
+    "Videos",
+    "Audio",
+    "Compressed",
+    "Documents",
+    "Programs",
+    "Torrent",
+    "Other",
+  ]);
+  const rawCategory =
+    typeof raw.category === "string" && validCategorySet.has(raw.category as DownloadCategory)
+      ? (raw.category as DownloadCategory)
+      : undefined;
   return {
     url: raw.url,
     fileName: typeof raw.filename === "string" ? raw.filename : undefined,
@@ -275,6 +260,10 @@ function parseIncomingDownloadPayload(raw: Record<string, unknown>): IncomingPro
     quality: typeof raw.quality === "string" ? raw.quality : undefined,
     userAgent,
     origin,
+    id: typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : undefined,
+    savePath: typeof raw.savePath === "string" && raw.savePath.trim() ? raw.savePath.trim() : undefined,
+    category: rawCategory,
+    alreadyCompleted: Boolean(raw.alreadyCompleted),
   };
 }
 
@@ -431,7 +420,6 @@ export default function App() {
   const loadRequestSeqRef = useRef(0);
   const scheduleEvaluationRef = useRef(false);
   const pausingAllRef = useRef(false);
-  const lastClipboardRef = useRef<string>("");
 
   const openMiniMonitorForTask = useCallback((task: DownloadTask) => {
     const cur = miniSessionRef.current;
@@ -614,16 +602,43 @@ export default function App() {
     };
   }, [loadAllFromRealm]);
 
-  // Subtle startup check for FluxGet updates (non-blocking)
+  // Check GitHub Releases for FluxGet updates (on startup and periodically)
   useEffect(() => {
-    const timer = window.setTimeout(() => {
+    let active = true;
+    const runUpdateCheck = () => {
       checkForFluxGetUpdate()
         .then((res) => {
-          if (res.ok && res.hasUpdate) setHasUpdateAvailable(true);
+          if (!active || !res.ok || !res.hasUpdate) return;
+          setHasUpdateAvailable(true);
+          try {
+            const seenVer = window.localStorage.getItem("fluxget_notified_update_version");
+            if (seenVer !== res.latestVersion) {
+              window.localStorage.setItem("fluxget_notified_update_version", res.latestVersion);
+              setUpdateModalOpen(true);
+              const isAr = settingsRef.current.language === "ar";
+              window.fluxRealm
+                ?.notifyNative?.({
+                  title: isAr ? "يتوفر تحديث جديد لبرنامج FluxGet" : "FluxGet Update Available",
+                  body: isAr
+                    ? `الإصدار v${res.latestVersion} متاح الآن للتنزيل من GitHub.`
+                    : `Version v${res.latestVersion} is now available on GitHub.`,
+                })
+                .catch(() => {});
+            }
+          } catch {
+            // ignore storage/notification errors
+          }
         })
         .catch(() => {});
-    }, 3500);
-    return () => window.clearTimeout(timer);
+    };
+
+    const startupTimer = window.setTimeout(runUpdateCheck, 3500);
+    const periodicTimer = window.setInterval(runUpdateCheck, 6 * 3600 * 1000);
+    return () => {
+      active = false;
+      window.clearTimeout(startupTimer);
+      window.clearInterval(periodicTimer);
+    };
   }, []);
 
   // Aggregate per-network speed history across active Multi-WAN downloads every 1s for the sidebar chart
@@ -1342,8 +1357,83 @@ export default function App() {
     [enqueueIncomingUrl, showToast]
   );
 
+  const registerCompletedLocalDownload = useCallback(
+    async (rawItem: IncomingPromptItem) => {
+      const savePath = (rawItem.savePath || "").trim();
+      if (!savePath) return;
+      const taskId =
+        rawItem.id ||
+        `dl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      const alreadyExists = tasksRef.current.some(
+        (t) =>
+          t._id === taskId ||
+          (t.savePath && t.savePath.toLowerCase() === savePath.toLowerCase())
+      );
+      if (alreadyExists) return;
+
+      const fileName =
+        (rawItem.fileName || "").trim() ||
+        savePath.split(/[\\/]/).pop() ||
+        "download";
+      const totalBytes = Math.max(0, Number(rawItem.totalBytes || 0));
+      const category =
+        rawItem.category || classifyFileCategory(fileName, rawItem.mimeType);
+      const now = Date.now();
+
+      const completedTask: DownloadTask = {
+        _id: taskId,
+        fileName,
+        url: rawItem.url,
+        category,
+        status: "complete",
+        totalBytes,
+        downloadedBytes: totalBytes,
+        speedBps: 0,
+        etaSeconds: 0,
+        connections: 1,
+        bandwidthLimitKbps: 0,
+        lastTryAt: now,
+        createdAt: now,
+        savePath,
+        tempPath: "",
+        referer: rawItem.referer || undefined,
+        mimeType: rawItem.mimeType || undefined,
+        isHls: false,
+        convertToMp4: false,
+        mode: "real",
+        segmentsJson: "[]",
+      };
+
+      prevStatusesRef.current.set(taskId, "complete");
+      await realmDb.upsert("DownloadTask", completedTask);
+
+      playDownloadCompleteSound();
+      const curSettings = settingsRef.current;
+      if (curSettings.showCompletePopup !== false) {
+        openMiniMonitorForTask(completedTask);
+      } else {
+        window.fluxRealm
+          ?.notifyNative?.({
+            title:
+              curSettings.language === "ar"
+                ? "اكتمل التنزيل"
+                : "Download Complete",
+            body: completedTask.fileName,
+          })
+          .catch(() => {});
+      }
+    },
+    [openMiniMonitorForTask]
+  );
+
   const routeIncomingExternalLink = useCallback(
     (rawItem: IncomingPromptItem) => {
+      if (rawItem.alreadyCompleted && rawItem.savePath) {
+        void registerCompletedLocalDownload(rawItem);
+        return;
+      }
+
       const excludedReason = checkExclusionMatch(rawItem.url, rawItem.referer);
       if (excludedReason) {
         showToast(excludedReason);
@@ -1414,7 +1504,7 @@ export default function App() {
         void enqueueIncomingUrl(enriched, { startImmediately: true });
       }
     },
-    [checkExclusionMatch, enqueueIncomingUrl, showToast]
+    [checkExclusionMatch, enqueueIncomingUrl, registerCompletedLocalDownload, showToast]
   );
 
   // Derive single authoritative snapshot for Desktop Tauri popup-mini
@@ -1643,6 +1733,8 @@ export default function App() {
         videoOverlayShape:
           settings.videoOverlayShape === "rounded-square" ? "rounded-square" : "circle",
         desktopTheme: settings.theme === "dark" ? "dark" : "light",
+        downloadPath: settings.downloadDir,
+        organizeByCategory: settings.organizeByCategory ?? true,
       })
       .catch(() => {});
   }, [loaded, settings, exclusions, interceptionPaused]);
@@ -1889,69 +1981,6 @@ export default function App() {
 
     return () => window.clearInterval(timer);
   }, [loaded, showToast]);
-
-  // Clipboard Link Monitor
-  useEffect(() => {
-    if (!loaded || !settings.clipboardMonitorEnabled) return;
-
-    const inspectClipboardText = (raw: string | undefined | null) => {
-      if (!raw) return;
-      const trimmed = raw.trim();
-      if (!trimmed || trimmed === lastClipboardRef.current) return;
-      lastClipboardRef.current = trimmed;
-      if (isMonitorableClipboardUrl(trimmed)) {
-        routeIncomingExternalLink({ url: trimmed });
-      }
-    };
-
-    if (window.fluxRealm?.readClipboardText) {
-      let initialized = false;
-      const poll = async () => {
-        try {
-          const text = await window.fluxRealm?.readClipboardText?.();
-          if (!initialized) {
-            lastClipboardRef.current = (text || "").trim();
-            initialized = true;
-            return;
-          }
-          inspectClipboardText(text);
-        } catch {
-          // ignore clipboard errors
-        }
-      };
-      poll();
-      const interval = window.setInterval(poll, 1600);
-      return () => window.clearInterval(interval);
-    }
-
-    const onWindowFocus = async () => {
-      try {
-        if (!navigator.clipboard?.readText) return;
-        const text = await navigator.clipboard.readText();
-        if (!initialized) {
-          lastClipboardRef.current = text.trim();
-          initialized = true;
-          return;
-        }
-        inspectClipboardText(text);
-      } catch {
-        // Browser may deny clipboard read without prior user gesture; fail silently
-      }
-    };
-
-    let initialized = false;
-    if (navigator.clipboard?.readText) {
-      void navigator.clipboard.readText().then((text) => {
-        if (!initialized) {
-          lastClipboardRef.current = (text || "").trim();
-          initialized = true;
-        }
-      }).catch(() => {});
-    }
-
-    window.addEventListener("focus", onWindowFocus);
-    return () => window.removeEventListener("focus", onWindowFocus);
-  }, [loaded, settings.clipboardMonitorEnabled, routeIncomingExternalLink]);
 
   const filteredTasks = useMemo(() => {
     return tasks.filter((task) => {
@@ -3221,7 +3250,7 @@ export default function App() {
       }
 
       try {
-        const res = await openApi(dir, TELEMETRY_WIDGET_WIDTH, 310, triggerTop);
+        const res = await openApi(dir, TELEMETRY_WIDGET_WIDTH, 430, triggerTop);
         if (telemetrySeqRef.current !== seq) return;
         if (res?.ok && res?.side) {
           setResolvedWingSide(res.side === "right" ? "right" : "left");
@@ -3359,6 +3388,7 @@ export default function App() {
             locale={settings.language}
             theme={settings.theme}
             activeView={activeView}
+            multiWanEnabled={Boolean(settings.multiWanEnabled)}
             multiWanCount={activeMultiWanCount}
             hasUpdateAvailable={hasUpdateAvailable}
             onChangeView={handleChangeWorkspaceView}
@@ -3383,6 +3413,8 @@ export default function App() {
               locale={settings.language}
               activeView={activeView}
               multiWanCount={activeMultiWanCount}
+              hasUpdateAvailable={hasUpdateAvailable}
+              onOpenUpdates={() => setUpdateModalOpen(true)}
               onOpenNetworks={() => setNetworksOpen(true)}
               isMaximized={isMaximized}
               onMinimizeWindow={handleMinimizeWindow}

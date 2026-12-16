@@ -173,6 +173,8 @@ struct SyncBridgeStatePayload {
     video_tab_theme: Option<String>,
     video_overlay_shape: Option<String>,
     desktop_theme: Option<String>,
+    download_path: Option<String>,
+    organize_by_category: Option<bool>,
 }
 
 #[tauri::command]
@@ -227,6 +229,15 @@ fn bridge_sync_state(
             } else {
                 "dark".to_string()
             };
+        }
+        if let Some(v) = payload.download_path {
+            let trimmed = v.trim().to_string();
+            if !trimmed.is_empty() {
+                g.download_path = trimmed;
+            }
+        }
+        if let Some(v) = payload.organize_by_category {
+            g.organize_by_category = v;
         }
     }
     true

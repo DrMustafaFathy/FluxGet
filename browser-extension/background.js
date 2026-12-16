@@ -9,6 +9,8 @@ const BRIDGE_CACHE_KEY = "fluxgetBridgeSession";
 let bypassActive = false;
 let startupGraceUntil = 0;
 const processedDownloadIds = new Set();
+const pendingLocalFileDownloads = new Map();
+const inFlightLocalFileIds = new Set();
 const downloadResponseMetaByUrl = new Map();
 
 function isBlockedAdultSync(url, referer) {
@@ -330,18 +332,108 @@ const FluxGetBridge = (() => {
     }
   }
 
+  async function dispatchLocalImport(payload) {
+    try {
+      const { res } = await request("/local-import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        timeoutMs: 12000,
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && data.ok === true) {
+        return {
+          ok: true,
+          id: data.id || null,
+          savePath: data.savePath || "",
+          filename: data.filename || "",
+          category: data.category || "Other",
+          notRunning: false,
+          blocked: false,
+          error: "",
+        };
+      }
+      const errMsg =
+        (data && typeof data.error === "string" && data.error.trim()) ||
+        `FluxGet returned HTTP ${res.status}`;
+      return {
+        ok: false,
+        id: null,
+        savePath: "",
+        filename: "",
+        category: "Other",
+        notRunning: false,
+        blocked: res.status === 403,
+        error: errMsg,
+      };
+    } catch (err) {
+      if (err instanceof FluxGetBridgeError && err.notRunning) {
+        return {
+          ok: false,
+          id: null,
+          savePath: "",
+          filename: "",
+          category: "Other",
+          notRunning: true,
+          blocked: false,
+          error: "FluxGet not running",
+        };
+      }
+      return {
+        ok: false,
+        id: null,
+        savePath: "",
+        filename: "",
+        category: "Other",
+        notRunning: false,
+        blocked: false,
+        error: err instanceof Error ? err.message : "Failed to import local download into FluxGet",
+      };
+    }
+  }
+
   return {
     discover,
     request,
     checkStatus,
     dispatchDownload,
+    dispatchLocalImport,
     clearCachedSession,
   };
 })();
 
+let lastAppliedDownloadUiEnabled = null;
+async function syncBrowserDownloadUi(desktopConnected, interceptionPaused) {
+  if (typeof chrome?.downloads?.setUiOptions !== "function") return;
+  const shouldEnableBrowserUi = !(Boolean(desktopConnected) && !Boolean(interceptionPaused));
+  if (lastAppliedDownloadUiEnabled === shouldEnableBrowserUi) return;
+  lastAppliedDownloadUiEnabled = shouldEnableBrowserUi;
+  try {
+    await chrome.downloads.setUiOptions({ enabled: shouldEnableBrowserUi });
+  } catch {
+    try {
+      chrome.downloads.setUiOptions({ enabled: shouldEnableBrowserUi }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch {
+      // ignore unsupported browser
+    }
+  }
+}
+
 chrome.runtime.onStartup.addListener(() => {
   startupGraceUntil = Date.now() + 4500;
-  void FluxGetBridge.discover({ force: true });
+  void FluxGetBridge.discover({ force: true }).then(() => getConfig()).catch(() => {});
+});
+
+chrome.runtime.onInstalled?.addListener(() => {
+  void getConfig().catch(() => {});
+});
+
+chrome.storage?.onChanged?.addListener((changes, areaName) => {
+  if (areaName === "local" && changes.paused) {
+    void getConfig().catch(() => {});
+  }
 });
 
 // Per-tab sniffed media formats map: tabId -> Map<key, MediaFormatItem>
@@ -1722,8 +1814,10 @@ async function getConfig() {
       lastPrefsSyncAt = Date.now();
       const desktopPrefs = normalizeExtensionPrefs(desktop, localPrefs);
       await persistExtensionPrefsIfChanged(desktopPrefs, localPrefs);
+      const effectivePaused = Boolean(localCfg.paused || desktop.interceptionPaused);
+      await syncBrowserDownloadUi(true, effectivePaused);
       return {
-        paused: Boolean(localCfg.paused || desktop.interceptionPaused),
+        paused: effectivePaused,
         excludedDomains: Array.isArray(desktop.excludedDomains)
           ? desktop.excludedDomains
           : localCfg.excludedDomains,
@@ -1736,6 +1830,7 @@ async function getConfig() {
   } catch {
     // Desktop app may not be running
   }
+  await syncBrowserDownloadUi(false, Boolean(localCfg.paused));
   return { ...localCfg, ...localPrefs };
 }
 
@@ -3747,6 +3842,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "CHECK_WS_STATUS") {
     FluxGetBridge.checkStatus()
       .then(async (hit) => {
+        const localPausedCfg = await chrome.storage.local.get({ paused: false });
         if (hit?.status) {
           lastPrefsSyncAt = Date.now();
           const localPrefs = normalizeExtensionPrefs(
@@ -3761,6 +3857,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           );
           const nextPrefs = normalizeExtensionPrefs(hit.status, localPrefs);
           await persistExtensionPrefsIfChanged(nextPrefs, localPrefs);
+          await syncBrowserDownloadUi(
+            true,
+            Boolean(localPausedCfg.paused || hit.status.interceptionPaused)
+          );
+        } else {
+          await syncBrowserDownloadUi(false, Boolean(localPausedCfg.paused));
         }
         safeRespond(sendResponse, {
           connected: Boolean(hit),
@@ -3768,7 +3870,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           endpoint: hit ? `127.0.0.1:${hit.port}/download` : null,
         });
       })
-      .catch(() => safeRespond(sendResponse, { connected: false, port: null, endpoint: null }));
+      .catch(async () => {
+        await syncBrowserDownloadUi(false, false);
+        safeRespond(sendResponse, { connected: false, port: null, endpoint: null });
+      });
     return true;
   }
 
@@ -3882,17 +3987,86 @@ async function handoffBrowserDownload(item, targetUrl, hostLow, pathLow, mimeLow
   }
 }
 
+function extractOriginHostForLocalUrl(targetUrl, urlObj, referer) {
+  if (urlObj?.protocol === "blob:" && typeof urlObj.pathname === "string") {
+    try {
+      const inner = new URL(urlObj.pathname);
+      if (inner.hostname) return inner.hostname.toLowerCase();
+    } catch {
+      // ignore invalid inner URL
+    }
+  }
+  if (referer) {
+    try {
+      const refUrl = new URL(referer);
+      if (refUrl.hostname) return refUrl.hostname.toLowerCase();
+    } catch {
+      // ignore invalid referer
+    }
+  }
+  return "";
+}
+
+async function handoffLocalBrowserFile(item, targetUrl, hostLow, referer, mimeType) {
+  if (!item || typeof item.id !== "number") return;
+  if (inFlightLocalFileIds.has(item.id)) return;
+  inFlightLocalFileIds.add(item.id);
+  try {
+    if (!item?.filename) return;
+    if (await isBlockedAdultTarget(targetUrl, referer || "")) return;
+
+    const cfg = await getConfig();
+    if (cfg.paused) return;
+    if (
+      hostLow &&
+      cfg.excludedDomains.some((d) => {
+        const pat = String(d || "").trim().toLowerCase().replace(/^\*\./, "");
+        return pat && (hostLow === pat || hostLow.endsWith(`.${pat}`));
+      })
+    ) {
+      return;
+    }
+
+    const baseName = String(item.filename).split(/[\\/]/).pop() || "";
+    const nameLow = baseName.toLowerCase();
+    if (cfg.excludedExtensions.some((ext) => nameLow.endsWith(ext.toLowerCase()))) return;
+
+    const resolvedName = ensureExtensionForName(baseName || "download", mimeType || item.mime || "");
+    const result = await FluxGetBridge.dispatchLocalImport({
+      source: "browser-local-file",
+      url: targetUrl,
+      localFilePath: item.filename,
+      filename: resolvedName,
+      mimeType: mimeType || item.mime || "",
+      fileSize: item.fileSize || 0,
+      referer: referer || "",
+    });
+    if (!result.ok) return;
+
+    // File was safely moved into FluxGet's category folder; erase browser history entry
+    chrome.downloads.erase({ id: item.id }, () => void chrome.runtime.lastError);
+  } catch (err) {
+    console.warn("FluxGet local file handoff failed:", err);
+  } finally {
+    inFlightLocalFileIds.delete(item.id);
+  }
+}
+
 chrome.downloads.onCreated.addListener(async (item) => {
   if (!item || typeof item.id !== "number") return;
   if (bypassActive || processedDownloadIds.has(item.id)) return;
 
-  // Ignore historical/completed/interrupted items replayed when the browser boots
-  if (item.state && item.state !== "in_progress") return;
+  // Ignore historical/interrupted items replayed when the browser boots,
+  // while still capturing ultra-fast downloads that finish within 5s.
+  const startedAt = item.startTime ? Date.parse(item.startTime) : NaN;
+  const isFreshComplete =
+    item.state === "complete" &&
+    Date.now() >= startupGraceUntil &&
+    Number.isFinite(startedAt) &&
+    Date.now() - startedAt <= 5000;
+  if (item.state && item.state !== "in_progress" && !isFreshComplete) return;
   if (item.byExtensionId) return;
-  if (item.startTime) {
-    const startedAt = Date.parse(item.startTime);
-    if (Number.isFinite(startedAt) && Date.now() - startedAt > 15000) return;
-  }
+  if (Number.isFinite(startedAt) && Date.now() - startedAt > 15000) return;
 
   const targetUrl = item.finalUrl || item.url || "";
   let urlObj;
@@ -3901,6 +4075,37 @@ chrome.downloads.onCreated.addListener(async (item) => {
   } catch {
     return;
   }
+
+  // Handle in-memory blob:/data: downloads (e.g. AI Studio exports) by moving completed file into FluxGet folders
+  if (urlObj.protocol === "blob:" || urlObj.protocol === "data:") {
+    if (Date.now() < startupGraceUntil && !item.referrer && (!item.fileSize || item.fileSize <= 0)) return;
+    const hostLow = extractOriginHostForLocalUrl(targetUrl, urlObj, item.referrer || "");
+    processedDownloadIds.add(item.id);
+    if (processedDownloadIds.size > 200) {
+      processedDownloadIds.delete(processedDownloadIds.values().next().value);
+    }
+
+    if (item.state === "complete" && item.filename) {
+      await handoffLocalBrowserFile(item, targetUrl, hostLow, item.referrer || "", item.mime || "");
+    } else {
+      pendingLocalFileDownloads.set(item.id, {
+        url: targetUrl,
+        hostLow,
+        referer: item.referrer || "",
+        mimeType: item.mime || "",
+        startedAt: Date.now(),
+      });
+      if (pendingLocalFileDownloads.size > 100) {
+        const now = Date.now();
+        for (const [k, v] of pendingLocalFileDownloads) {
+          if (now - v.startedAt > 600000) pendingLocalFileDownloads.delete(k);
+        }
+      }
+      void getConfig().catch(() => {});
+    }
+    return;
+  }
+
   if (!["http:", "https:", "ftp:"].includes(urlObj.protocol)) return;
 
   const hostLow = urlObj.hostname.toLowerCase();
@@ -3926,3 +4131,41 @@ chrome.downloads.onCreated.addListener(async (item) => {
   }
   await handoffBrowserDownload(item, targetUrl, hostLow, pathLow, mimeLow);
 });
+
+chrome.downloads.onChanged.addListener((delta) => {
+  if (!delta || typeof delta.id !== "number") return;
+  const pending = pendingLocalFileDownloads.get(delta.id);
+  if (!pending) return;
+
+  if (delta.state?.current === "interrupted") {
+    pendingLocalFileDownloads.delete(delta.id);
+    return;
+  }
+
+  if (delta.state?.current === "complete" || delta.filename?.current) {
+    chrome.downloads.search({ id: delta.id }, async (items) => {
+      const found = items?.[0];
+      if (!found) {
+        pendingLocalFileDownloads.delete(delta.id);
+        return;
+      }
+      if (found.state === "interrupted") {
+        pendingLocalFileDownloads.delete(delta.id);
+        return;
+      }
+      if (found.state === "complete" && found.filename) {
+        pendingLocalFileDownloads.delete(delta.id);
+        await handoffLocalBrowserFile(
+          found,
+          pending.url,
+          pending.hostLow,
+          pending.referer,
+          found.mime || pending.mimeType
+        );
+      }
+    });
+  }
+});
+
+// Sync Chrome download UI suppression cleanly on service worker wake-up
+void getConfig().catch(() => {});

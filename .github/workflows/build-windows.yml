@@ -1,13 +1,19 @@
-name: Build FluxGet Windows Installer + Browser Extension
+name: FluxGet Release (Production)
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 1.0.1 or v1.0.1)"
+        required: true
+        type: string
   push:
     tags:
       - "v*"
+      - "!v*-*"
 
 jobs:
-  build-windows:
+  build-release:
     runs-on: windows-latest
     permissions:
       contents: write
@@ -16,10 +22,61 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6.0.3
         with:
-          # Resolve the branch or tag selected for this run instead of pinning
-          # checkout to a potentially stale event SHA (for example after a force-push).
           ref: ${{ github.ref }}
           fetch-depth: 0
+
+      - name: Resolve & Sync Release Version
+        id: meta
+        shell: pwsh
+        run: |
+          $raw = "${{ github.event.inputs.version }}"
+          if ([string]::IsNullOrWhiteSpace($raw)) {
+            $raw = "${{ github.ref_name }}"
+          }
+          $raw = $raw.Trim()
+          if ($raw -notmatch '^v?(\d+\.\d+\.\d+)$') {
+            throw "Invalid production release version '$raw'. Use a clean semantic version like 1.0.1 or v1.0.1 (use the Pre-release workflow for dev/beta builds)."
+          }
+          $ver = $Matches[1]
+          $tag = "v$ver"
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+          echo "tag_name=$tag" >> $env:GITHUB_OUTPUT
+
+          # Sync version across app, installer, extension, and updater
+          $tauriCfgPath = "src-tauri/tauri.conf.json"
+          $tauriCfg = Get-Content -Raw $tauriCfgPath | ConvertFrom-Json
+          $tauriCfg.version = $ver
+          if ($tauriCfg.app -and $tauriCfg.app.windows -and $tauriCfg.app.windows.Count -gt 0) {
+            $tauriCfg.app.windows[0].title = "FluxGet v$ver"
+          }
+          $tauriCfg | ConvertTo-Json -Depth 20 | Set-Content -Path $tauriCfgPath -Encoding UTF8
+
+          $instCfgPath = "src-tauri/installer/tauri.conf.json"
+          $instCfg = Get-Content -Raw $instCfgPath | ConvertFrom-Json
+          $instCfg.version = $ver
+          $instCfg | ConvertTo-Json -Depth 20 | Set-Content -Path $instCfgPath -Encoding UTF8
+
+          $pkgPath = "package.json"
+          $pkg = Get-Content -Raw $pkgPath | ConvertFrom-Json
+          $pkg.version = $ver
+          $pkg | ConvertTo-Json -Depth 20 | Set-Content -Path $pkgPath -Encoding UTF8
+
+          $extPath = "browser-extension/manifest.json"
+          $ext = Get-Content -Raw $extPath | ConvertFrom-Json
+          $ext.version = $ver
+          $ext | ConvertTo-Json -Depth 20 | Set-Content -Path $extPath -Encoding UTF8
+
+          $updaterPath = "src/utils/updater.ts"
+          $updaterRaw = Get-Content -Raw $updaterPath
+          $updaterNext = [regex]::Replace($updaterRaw, 'export const APP_VERSION = "[^"]*";', "export const APP_VERSION = `"$ver`";", 1)
+          Set-Content -Path $updaterPath -Value $updaterNext -Encoding UTF8
+
+          foreach ($toml in @("src-tauri/Cargo.toml", "src-tauri/installer/Cargo.toml")) {
+            $c = Get-Content -Raw $toml
+            $cNext = [regex]::Replace($c, '(?m)^version\s*=\s*"[^"]*"', "version = `"$ver`"", 1)
+            Set-Content -Path $toml -Value $cNext -Encoding UTF8
+          }
+          Write-Host "Synced release version $ver ($tag)"
 
       - name: Setup Rust Toolchain (stable)
         uses: dtolnay/rust-toolchain@stable
@@ -133,10 +190,8 @@ jobs:
       - name: Build FluxGet app binary (Tauri v2, no NSIS bundle)
         shell: pwsh
         run: |
-          # --no-bundle = compile the app (and build the frontend into dist/) but do NOT create
-          # the NSIS/MSI installer. FluxGet is shipped ONLY through the custom branded
-          # installer (src-tauri/installer) that is built in the next steps.
           if (Test-Path "src-tauri/Cargo.lock") {
+            cargo update --manifest-path "src-tauri/Cargo.toml" -p fluxget --offline
             npx tauri build --no-bundle -- --locked
           } else {
             Write-Warning "src-tauri/Cargo.lock not found; building without --locked"
@@ -144,13 +199,6 @@ jobs:
           }
           if (-not (Test-Path "src-tauri/target/release/fluxget.exe")) { throw "fluxget.exe was not produced" }
           if (-not (Test-Path "dist/index.html")) { throw "Frontend dist/ was not built" }
-
-      - name: Read FluxGet Version
-        id: meta
-        shell: pwsh
-        run: |
-          $cfg = Get-Content -Raw "src-tauri/tauri.conf.json" | ConvertFrom-Json
-          echo "version=$($cfg.version)" >> $env:GITHUB_OUTPUT
 
       - name: Package Browser Extension & Build Custom Branded FluxGet Setup EXE
         shell: pwsh
@@ -176,10 +224,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path "src-tauri/installer/icons" | Out-Null
           Copy-Item -Path "src-tauri/icons/*" -Destination "src-tauri/installer/icons" -Recurse -Force
 
-          # The installer embeds ../../dist (its updated custom UI = index.html?installer=1).
-          # Clean only the fluxget-setup crate so it re-embeds fresh dist/ while keeping cached deps.
           cargo clean --manifest-path "src-tauri/installer/Cargo.toml" -p fluxget-setup
           if (Test-Path "src-tauri/installer/Cargo.lock") {
+            cargo update --manifest-path "src-tauri/installer/Cargo.toml" -p fluxget-setup --offline
             cargo build --release --locked --manifest-path "src-tauri/installer/Cargo.toml"
           } else {
             Write-Warning "src-tauri/installer/Cargo.lock not found; building without --locked"
@@ -209,27 +256,18 @@ jobs:
           Remove-Item -Path $sfxWork, $sfxZip -Recurse -Force -ErrorAction SilentlyContinue
           Get-Item $outSetup
 
-      - name: Upload Build to Dev Release
+      - name: Publish Production GitHub Release
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: dev-build
-          name: FluxGet Latest Dev Build
-          prerelease: true
-          fail_on_unmatched_files: true
-          files: |
-            FluxGet-Setup-v${{ steps.meta.outputs.version }}-win64.exe
-            FluxGet-Browser-Extension.zip
-
-      - name: Create GitHub Release on tag push
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
+          tag_name: ${{ steps.meta.outputs.tag_name }}
+          target_commitish: ${{ github.sha }}
           name: FluxGet v${{ steps.meta.outputs.version }}
+          prerelease: false
+          make_latest: "true"
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             FluxGet-Setup-v${{ steps.meta.outputs.version }}-win64.exe
             FluxGet-Browser-Extension.zip

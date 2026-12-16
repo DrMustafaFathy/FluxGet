@@ -29,6 +29,8 @@ pub struct BridgeState {
     pub video_tab_theme: String,
     pub video_overlay_shape: String,
     pub desktop_theme: String,
+    pub download_path: String,
+    pub organize_by_category: bool,
 }
 
 impl Default for BridgeState {
@@ -43,6 +45,8 @@ impl Default for BridgeState {
             video_tab_theme: "auto".to_string(),
             video_overlay_shape: "circle".to_string(),
             desktop_theme: "dark".to_string(),
+            download_path: String::new(),
+            organize_by_category: true,
         }
     }
 }
@@ -372,6 +376,8 @@ impl AppState {
                 video_tab_theme: "auto".to_string(),
                 video_overlay_shape: "circle".to_string(),
                 desktop_theme: "dark".to_string(),
+                download_path: String::new(),
+                organize_by_category: true,
             }),
             bridge_token: Mutex::new(String::new()),
             proxy_config: Mutex::new(ProxyConfig {
@@ -816,6 +822,333 @@ pub fn dispatch_incoming_download(
         validate_and_prepare_incoming_download(state, payload).map_err(|(_, msg)| msg)?;
     enqueue_incoming_download(app, state, prepared);
     Ok(id)
+}
+
+fn classify_local_file_category(file_name: &str, mime_type: &str) -> &'static str {
+    let ext = Path::new(file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mime = mime_type.trim().to_ascii_lowercase();
+
+    if matches!(
+        ext.as_str(),
+        "mp4" | "mkv" | "webm" | "avi" | "mov" | "flv" | "ts" | "m3u8" | "m4v"
+    ) || mime.starts_with("video/")
+    {
+        return "Videos";
+    }
+    if matches!(
+        ext.as_str(),
+        "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "opus"
+    ) || mime.starts_with("audio/")
+    {
+        return "Audio";
+    }
+    if matches!(
+        ext.as_str(),
+        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "iso"
+    ) || mime.contains("zip")
+        || mime.contains("compressed")
+    {
+        return "Compressed";
+    }
+    if matches!(
+        ext.as_str(),
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "csv" | "md" | "epub"
+    ) || mime.contains("pdf")
+        || mime.starts_with("text/")
+    {
+        return "Documents";
+    }
+    if matches!(
+        ext.as_str(),
+        "exe" | "msi" | "dmg" | "pkg" | "deb" | "rpm" | "appimage" | "apk" | "bat" | "sh"
+    ) {
+        return "Programs";
+    }
+    "Other"
+}
+
+fn is_sensitive_system_path(path: &Path) -> bool {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    let normalized = lower.replace('/', "\\");
+    let blocked_prefixes = [
+        "\\windows\\",
+        "\\program files\\",
+        "\\program files (x86)\\",
+        "\\programdata\\",
+        "\\$recycle.bin\\",
+        "/system/",
+        "/usr/",
+        "/etc/",
+        "/bin/",
+        "/sbin/",
+    ];
+    blocked_prefixes
+        .iter()
+        .any(|p| normalized.contains(p) || normalized.ends_with(p.trim_end_matches('\\')))
+}
+
+fn sanitize_local_filename(raw_name: &str, src_path: &Path) -> String {
+    let candidate = Path::new(raw_name.trim())
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..");
+    let fallback = src_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..");
+    let base = candidate.or(fallback).unwrap_or("download");
+    let cleaned: String = base
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "download".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn resolve_unique_dest_path(dest_dir: &Path, file_name: &str) -> PathBuf {
+    let direct = dest_dir.join(file_name);
+    if !direct.exists() {
+        return direct;
+    }
+    let p = Path::new(file_name);
+    let stem = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("download");
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+    for idx in 1..=9999 {
+        let cand_name = if ext.is_empty() {
+            format!("{} ({})", stem, idx)
+        } else {
+            format!("{} ({}).{}", stem, idx, ext)
+        };
+        let cand = dest_dir.join(cand_name);
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    if ext.is_empty() {
+        dest_dir.join(format!("{}-{}", stem, ts))
+    } else {
+        dest_dir.join(format!("{}-{}.{}", stem, ts, ext))
+    }
+}
+
+fn move_file_with_retry(src: &Path, dst: &Path) -> std::io::Result<()> {
+    for attempt in 0..6 {
+        match std::fs::rename(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                if attempt < 5 {
+                    std::thread::sleep(Duration::from_millis(90));
+                    if std::fs::rename(src, dst).is_ok() {
+                        return Ok(());
+                    }
+                }
+                if attempt == 5 || err.kind() != std::io::ErrorKind::PermissionDenied {
+                    if let Err(copy_err) = std::fs::copy(src, dst) {
+                        let _ = std::fs::remove_file(dst);
+                        if attempt == 5 {
+                            return Err(copy_err);
+                        }
+                    } else {
+                        for rm_try in 0..5 {
+                            if std::fs::remove_file(src).is_ok() {
+                                return Ok(());
+                            }
+                            if rm_try < 4 {
+                                std::thread::sleep(Duration::from_millis(90));
+                            }
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Other,
+        "Failed to move local browser download",
+    ))
+}
+
+pub fn import_browser_local_file(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    payload: Value,
+) -> Result<Value, (u16, String)> {
+    static NEXT_LOCAL_IMPORT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    let Some(obj) = payload.as_object() else {
+        return Err((400, "Invalid local import payload".to_string()));
+    };
+    let url_str = obj
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let lower_url = url_str.to_ascii_lowercase();
+    if !(lower_url.starts_with("blob:") || lower_url.starts_with("data:")) {
+        return Err((400, "Only blob: or data: local handoffs are supported".to_string()));
+    }
+
+    let local_file_str = obj
+        .get("localFilePath")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if local_file_str.is_empty() {
+        return Err((400, "Missing localFilePath".to_string()));
+    }
+
+    let referer_opt = obj
+        .get("referer")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if crate::blocklist::is_blocked_adult_url(&url_str, referer_opt.as_deref()) {
+        return Err((403, crate::blocklist::BLOCKED_ADULT_ERROR.to_string()));
+    }
+
+    let (paused, configured_dir, organize_by_category) = state
+        .bridge_state
+        .lock()
+        .map(|g| (g.interception_paused, g.download_path.clone(), g.organize_by_category))
+        .unwrap_or((false, String::new(), true));
+
+    if paused {
+        return Err((409, "Interception is paused".to_string()));
+    }
+
+    let src_path = PathBuf::from(&local_file_str);
+    let mut meta_opt = None;
+    for attempt in 0..6 {
+        if let Ok(m) = std::fs::symlink_metadata(&src_path) {
+            if m.file_type().is_symlink() {
+                return Err((400, "Refusing symbolic link source".to_string()));
+            }
+            if m.is_file() {
+                meta_opt = Some(m);
+                break;
+            }
+        }
+        if attempt < 5 {
+            std::thread::sleep(Duration::from_millis(80));
+        }
+    }
+    let Some(_src_meta) = meta_opt else {
+        return Err((404, "Browser download file not found on disk".to_string()));
+    };
+    if is_sensitive_system_path(&src_path) {
+        return Err((403, "Source path is not allowed".to_string()));
+    }
+
+    let raw_filename = obj
+        .get("filename")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let clean_name = sanitize_local_filename(raw_filename, &src_path);
+    let mime_str = obj
+        .get("mimeType")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let category = classify_local_file_category(&clean_name, &mime_str);
+
+    let base_dir = if !configured_dir.trim().is_empty() {
+        PathBuf::from(configured_dir.trim())
+    } else {
+        app.path()
+            .download_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("FluxGet")
+    };
+    let dest_dir = if organize_by_category {
+        base_dir.join(category)
+    } else {
+        base_dir
+    };
+    if let Err(err) = std::fs::create_dir_all(&dest_dir) {
+        return Err((500, format!("Could not prepare FluxGet folder: {}", err)));
+    }
+
+    let direct_target = dest_dir.join(&clean_name);
+    let already_in_place = match (
+        std::fs::canonicalize(&src_path),
+        std::fs::canonicalize(&direct_target),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+
+    let dest_path = if already_in_place {
+        direct_target
+    } else {
+        let target = resolve_unique_dest_path(&dest_dir, &clean_name);
+        if let Err(err) = move_file_with_retry(&src_path, &target) {
+            return Err((500, format!("Could not move file into FluxGet folder: {}", err)));
+        }
+        target
+    };
+
+    let final_filename = dest_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&clean_name)
+        .to_string();
+    let final_size = std::fs::metadata(&dest_path)
+        .map(|m| m.len())
+        .unwrap_or_else(|_| {
+            obj.get("fileSize")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+        });
+    let final_save_path = dest_path.to_string_lossy().to_string();
+
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = NEXT_LOCAL_IMPORT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let id = format!("dl-{}-{}", ts, seq);
+
+    let prepared = serde_json::json!({
+        "id": id,
+        "url": url_str,
+        "filename": final_filename,
+        "savePath": final_save_path,
+        "mimeType": mime_str,
+        "fileSize": final_size,
+        "referer": referer_opt.unwrap_or_default(),
+        "category": category,
+        "alreadyCompleted": true,
+        "source": "browser-local-file",
+    });
+
+    enqueue_incoming_download(app, state, prepared.clone());
+    Ok(prepared)
 }
 
 pub fn resolve_bundled_binary(app: &AppHandle, base_name: &str) -> Result<PathBuf, String> {

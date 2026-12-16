@@ -1,6 +1,7 @@
 import { type MouseEvent } from "react";
 import { motion } from "motion/react";
 import {
+  ArrowUpCircle,
   CalendarClock,
   Copy,
   Download,
@@ -111,6 +112,7 @@ interface NavProps {
   locale: Locale;
   theme: "light" | "dark";
   activeView: WorkspaceView;
+  multiWanEnabled?: boolean;
   multiWanCount?: number;
   hasUpdateAvailable?: boolean;
   onChangeView: (v: WorkspaceView) => void;
@@ -179,7 +181,7 @@ export function FluxNav(p: NavProps) {
         dot={
           (p.multiWanCount || 0) >= 2
             ? "bg-emerald-400"
-            : (p.multiWanCount || 0) === 1
+            : (p.multiWanCount || 0) === 1 || p.multiWanEnabled
             ? "bg-indigo-400"
             : undefined
         }
@@ -226,6 +228,8 @@ interface BarProps {
   locale: Locale;
   activeView: WorkspaceView;
   multiWanCount?: number;
+  hasUpdateAvailable?: boolean;
+  onOpenUpdates?: () => void;
   onOpenNetworks?: () => void;
   isMaximized: boolean;
   onMinimizeWindow: () => void;
@@ -276,6 +280,20 @@ export function FluxBar(p: BarProps) {
           {sectionTitle}
         </h1>
       </div>
+
+      {p.hasUpdateAvailable && p.onOpenUpdates && (
+        <button
+          type="button"
+          onClick={p.onOpenUpdates}
+          title={p.locale === "ar" ? "يتوفر تحديث جديد" : "Update available"}
+          className="fl-focus inline-flex items-center gap-1 px-2 h-7 rounded-lg border border-emerald-500/35 bg-emerald-500/12 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 transition-colors cursor-pointer shrink-0"
+        >
+          <ArrowUpCircle size={12.5} />
+          <span className="hidden sm:inline">
+            {p.locale === "ar" ? "تحديث متاح" : "Update"}
+          </span>
+        </button>
+      )}
 
       {multiWanCount >= 2 && p.onOpenNetworks && (
         <button

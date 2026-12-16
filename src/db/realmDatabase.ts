@@ -188,6 +188,8 @@ declare global {
         videoTabTheme?: "auto" | "light" | "dark";
         videoOverlayShape?: "circle" | "rounded-square";
         desktopTheme?: "light" | "dark";
+        downloadPath?: string;
+        organizeByCategory?: boolean;
       }) => Promise<boolean>;
       getDefaultPaths?: () => Promise<{ downloadDir: string; tempDir: string; extensionDir: string }>;
       presentWindow?: () => Promise<boolean>;

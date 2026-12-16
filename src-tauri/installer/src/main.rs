@@ -410,7 +410,7 @@ fn write_uninstall_registry(install_dir: &Path) {
             ("InstallLocation", &dir_str),
             ("DisplayIcon", &exe_str),
             ("UninstallString", &uninst_cmd),
-            ("URLInfoAbout", "https://github.com/mosalah15/FluxGet"),
+            ("URLInfoAbout", "https://github.com/DrMustafaFathy/FluxGet"),
         ];
 
         for (name, val) in sz_entries {

@@ -18,7 +18,8 @@ use tauri::{AppHandle, Emitter};
 
 use crate::downloader::{run_ytdlp_extract, run_ytdlp_extract_with_auth};
 use crate::state::{
-    constant_time_eq, enqueue_incoming_download, validate_and_prepare_incoming_download, AppState,
+    constant_time_eq, enqueue_incoming_download, import_browser_local_file,
+    validate_and_prepare_incoming_download, AppState,
 };
 
 pub const BRIDGE_PORT_START: u16 = 45820;
@@ -241,6 +242,40 @@ async fn bridge_post_download(
     }
 }
 
+async fn bridge_post_local_import(
+    State(ctx): State<BridgeCtx>,
+    Json(payload): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let app = ctx.app.clone();
+    let state = ctx.state.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        import_browser_local_file(&app, &state, payload)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(prepared)) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "completed": true,
+                "id": prepared.get("id").and_then(|v| v.as_str()).unwrap_or(""),
+                "savePath": prepared.get("savePath").and_then(|v| v.as_str()).unwrap_or(""),
+                "filename": prepared.get("filename").and_then(|v| v.as_str()).unwrap_or(""),
+                "category": prepared.get("category").and_then(|v| v.as_str()).unwrap_or("Other"),
+            })),
+        ),
+        Ok(Err((status_code, err))) => {
+            let status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::BAD_REQUEST);
+            (status, Json(json!({ "ok": false, "error": err })))
+        }
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        ),
+    }
+}
+
 async fn bridge_extract(
     State(ctx): State<BridgeCtx>,
     Query(q): Query<ExtractQuery>,
@@ -410,6 +445,7 @@ pub fn spawn_local_bridge(app: AppHandle, state: Arc<AppState>) {
             .route("/extract", get(bridge_extract).post(bridge_extract_post))
             .route("/prefetch", get(bridge_prefetch))
             .route("/download", post(bridge_post_download).get(bridge_ws_upgrade))
+            .route("/local-import", post(bridge_post_local_import))
             .route("/ws", get(bridge_ws_upgrade))
             .fallback(bridge_fallback)
             .layer(DefaultBodyLimit::max(MAX_BRIDGE_BODY_BYTES))

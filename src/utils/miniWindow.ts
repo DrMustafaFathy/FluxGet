@@ -1,5 +1,5 @@
 import { buildInitialSegments, buildTaskSavePath, classifyFileCategory } from "../db/realmDatabase";
-import { AppSettings, DownloadTask, TorrentFileEntry } from "../types/app";
+import { AppSettings, DownloadCategory, DownloadTask, TorrentFileEntry } from "../types/app";
 import { extractReadableUrlFilename, isHashOrGenericFilename } from "./formatters";
 import {
   isTorrentOrMagnetInput,
@@ -30,6 +30,10 @@ export interface IncomingPromptItem {
   quality?: string;
   userAgent?: string;
   origin?: string;
+  id?: string;
+  savePath?: string;
+  category?: DownloadCategory;
+  alreadyCompleted?: boolean;
 }
 
 export type MiniWindowPhase = "start" | "progress" | "complete";
@@ -182,7 +186,8 @@ export type MiniWindowAction =
       torrentBase64?: string;
     }
   | { type: "disableCompletePopup" }
-  | { type: "requestSync" };
+  | { type: "requestSync" }
+  | { type: "showInMainWindow"; downloadId?: string };
 
 export function buildPreparingTaskForMiniWindow(
   taskId: string,

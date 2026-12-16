@@ -150,6 +150,8 @@ export const AddUrlModal: React.FC<AddUrlModalProps> = ({
   const isOpenRef = useRef(isOpen);
   const probeSeqRef = useRef(0);
   const torrentMetaSeqRef = useRef(0);
+  const lastAutoFilledClipboardRef = useRef("");
+  const lastSubmittedClipboardRef = useRef("");
 
   isOpenRef.current = isOpen;
 
@@ -158,13 +160,84 @@ export const AddUrlModal: React.FC<AddUrlModalProps> = ({
       setConnections(settings.maxConnections);
       setBandwidth(settings.globalBandwidthLimitKbps);
       setConvertToMp4(settings.autoConvertMp4);
+
+      if (settings.clipboardMonitorEnabled ?? true) {
+        let cancelled = false;
+        const readClipboard = async () => {
+          try {
+            const raw = window.fluxRealm?.readClipboardText
+              ? await window.fluxRealm.readClipboardText()
+              : navigator.clipboard?.readText
+              ? await navigator.clipboard.readText()
+              : "";
+            if (cancelled || !isOpenRef.current) return;
+            const trimmed = (raw || "").trim();
+            if (
+              !trimmed ||
+              trimmed.length > 2048 ||
+              /[\r\n\s]/.test(trimmed) ||
+              trimmed === lastSubmittedClipboardRef.current ||
+              isBlockedAdultUrl(trimmed)
+            ) {
+              return;
+            }
+            const isTorrentLink = isTorrentOrMagnetInput(trimmed);
+            const isHttpLink = /^https?:\/\/[^\s"'<>]+$/i.test(trimmed);
+            if (!isHttpLink && !isTorrentLink) return;
+
+            if (isTorrentLink && /^magnet:\?/i.test(trimmed)) {
+              setMagnetInput((prev) => {
+                if (prev.trim() && prev.trim() !== lastAutoFilledClipboardRef.current) {
+                  return prev;
+                }
+                lastAutoFilledClipboardRef.current = trimmed;
+                setTabMode("torrent");
+                try {
+                  const meta = parseMagnetUri(trimmed);
+                  setParsedTorrent(meta);
+                  setSelectedTorrentFiles(meta.files.map((f, idx) => f.index ?? idx + 1));
+                  if (!torrentNameEditedRef.current || !torrentName.trim()) {
+                    setTorrentName(sanitizeTorrentFolderName(meta.name));
+                  }
+                  setTorrentError(null);
+                } catch {
+                  // leave parsedTorrent as-is if invalid magnet
+                }
+                return trimmed;
+              });
+              return;
+            }
+
+            setUrl((prev) => {
+              if (prev.trim() && prev.trim() !== lastAutoFilledClipboardRef.current) {
+                return prev;
+              }
+              lastAutoFilledClipboardRef.current = trimmed;
+              setTabMode("single");
+              return trimmed;
+            });
+          } catch {
+            // Clipboard permission may be denied; ignore silently
+          }
+        };
+        void readClipboard();
+        return () => {
+          cancelled = true;
+        };
+      }
       return;
     }
     probeSeqRef.current += 1;
     torrentMetaSeqRef.current += 1;
     setProbing(false);
     setFetchingTorrentMeta(false);
-  }, [isOpen, settings.maxConnections, settings.globalBandwidthLimitKbps, settings.autoConvertMp4]);
+  }, [
+    isOpen,
+    settings.maxConnections,
+    settings.globalBandwidthLimitKbps,
+    settings.autoConvertMp4,
+    settings.clipboardMonitorEnabled,
+  ]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -740,6 +813,8 @@ export const AddUrlModal: React.FC<AddUrlModalProps> = ({
       formatId: useDirectHls ? undefined : activeChosenStream?.formatId,
       isAudioOnly: activeChosenStream?.isAudioOnly,
     });
+    lastSubmittedClipboardRef.current = activeUrl;
+    lastAutoFilledClipboardRef.current = "";
     resetForm();
     onClose();
   };
@@ -827,6 +902,8 @@ export const AddUrlModal: React.FC<AddUrlModalProps> = ({
         : undefined,
       torrentBase64: parsedTorrent.torrentBase64,
     });
+    lastSubmittedClipboardRef.current = parsedTorrent.sourceUri;
+    lastAutoFilledClipboardRef.current = "";
     resetForm();
     onClose();
   };

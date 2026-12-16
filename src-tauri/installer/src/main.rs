@@ -654,7 +654,10 @@ async fn resolve_payload_target(client: &reqwest::Client) -> (String, Option<Str
         return (fallback_url, None);
     }
 
-    let Ok(release) = resp.json::<serde_json::Value>().await else {
+    let Ok(body_bytes) = resp.bytes().await else {
+        return (fallback_url, None);
+    };
+    let Ok(release) = serde_json::from_slice::<serde_json::Value>(&body_bytes) else {
         return (fallback_url, None);
     };
 

@@ -28,6 +28,12 @@ interface InstallerInspectInfo {
   installDir: string;
   runningPidCount: number;
   hasPayload: boolean;
+  isEvergreen?: boolean;
+}
+
+interface LatestReleaseInfo {
+  version: string;
+  tagName: string;
 }
 
 interface InstallerProgressEvent {
@@ -44,6 +50,7 @@ const COPY = {
     brandTitle: "مُثبّت FluxGet الذكي",
     installBadge: "تثبيت جديد",
     updateBadge: "تحديث متاح",
+    upToDateBadge: "محدّث",
     uninstallBadge: "إزالة البرنامج",
     installTitle: "تثبيت FluxGet على جهازك",
     updateTitle: "تحديث FluxGet مع الحفاظ على بياناتك",
@@ -56,7 +63,9 @@ const COPY = {
       "سيتم حذف ملفات البرنامج والاختصارات من جهازك. ملفاتك المحمّلة ستبقى محفوظة بأمان.",
     versionLabel: "الإصدار",
     installedLabel: "المثبت حالياً",
-    targetLabel: "الإصدار الجديد",
+    targetLabel: "الأحدث",
+    checkingLatestShort: "جلب أحدث إصدار...",
+    upToDateShort: "أحدث إصدار",
     installDirLabel: "مجلد التثبيت",
     browse: "استعراض",
     desktopShortcut: "اختصار سطح المكتب",
@@ -65,9 +74,11 @@ const COPY = {
     preserveNote: "سيتم الحفاظ على تنزيلاتك وإعداداتك تلقائياً.",
     runningNotice: "سيتم إغلاق FluxGet المفتوح تلقائياً قبل التحديث.",
     webInstallerBadge: "مثبّت ويب",
+    evergreenBadge: "تلقائي لأحدث إصدار",
     removeUserData: "حذف الإعدادات وسجل التنزيلات أيضاً (ملفاتك المحمّلة لن تُحذف)",
     startInstall: "بدء التثبيت",
     startUpdate: "تحديث الآن",
+    startReinstall: "إعادة التثبيت",
     startUninstall: "تأكيد الإزالة",
     cancel: "إلغاء",
     installingTitle: "جارٍ تثبيت FluxGet...",
@@ -101,7 +112,8 @@ const COPY = {
   en: {
     brandTitle: "FluxGet Smart Installer",
     installBadge: "Fresh Install",
-    updateBadge: "Update Detected",
+    updateBadge: "Update Ready",
+    upToDateBadge: "Up to Date",
     uninstallBadge: "Uninstall",
     installTitle: "Install FluxGet on your PC",
     updateTitle: "Update FluxGet & Keep Your Data",
@@ -112,9 +124,11 @@ const COPY = {
       "An existing installation was found. Program binaries will update while preserving your history and settings.",
     uninstallSubtitle:
       "FluxGet binaries and shortcuts will be removed. Your downloaded files remain untouched.",
-    versionLabel: "Version",
+    versionLabel: "Latest",
     installedLabel: "Installed",
-    targetLabel: "New version",
+    targetLabel: "Latest",
+    checkingLatestShort: "Checking latest...",
+    upToDateShort: "Latest installed",
     installDirLabel: "Install Location",
     browse: "Browse",
     desktopShortcut: "Desktop shortcut",
@@ -123,10 +137,12 @@ const COPY = {
     preserveNote: "Your downloads, history, and settings are preserved safely.",
     runningNotice: "Running FluxGet will close automatically before updating.",
     webInstallerBadge: "Web Installer",
+    evergreenBadge: "Auto Latest",
     removeUserData:
       "Also remove app settings and history database (your downloads stay safe)",
     startInstall: "Install FluxGet",
     startUpdate: "Update Now",
+    startReinstall: "Reinstall Latest",
     startUninstall: "Uninstall FluxGet",
     cancel: "Cancel",
     installingTitle: "Installing FluxGet...",
@@ -187,8 +203,11 @@ export const InstallerApp: React.FC = () => {
     installDir: "C:\\Users\\User\\AppData\\Local\\FluxGet",
     runningPidCount: 0,
     hasPayload: queryParams.get("web") !== "1",
+    isEvergreen: queryParams.get("web") === "1",
   });
 
+  const [checkingLatest, setCheckingLatest] = useState(false);
+  const [latestResolved, setLatestResolved] = useState(false);
   const [stage, setStage] = useState<InstallerStage>("ready");
   const [desktopShortcut, setDesktopShortcut] = useState(true);
   const [startMenuShortcut, setStartMenuShortcut] = useState(true);
@@ -221,15 +240,29 @@ export const InstallerApp: React.FC = () => {
     }
   }, [dark, lang, tauri]);
 
-  // Inspect existing installation on boot
+  // Inspect existing installation on boot & fetch latest release in Evergreen mode
   useEffect(() => {
     if (!tauri) return;
     let active = true;
     import("@tauri-apps/api/core")
-      .then(({ invoke }) => invoke<InstallerInspectInfo>("installer_inspect"))
-      .then((info) => {
-        if (active && info) {
-          setInspect(info);
+      .then(async ({ invoke }) => {
+        const info = await invoke<InstallerInspectInfo>("installer_inspect");
+        if (!active || !info) return;
+        setInspect(info);
+
+        if (info.isEvergreen && info.mode !== "uninstall") {
+          setCheckingLatest(true);
+          try {
+            const latest = await invoke<LatestReleaseInfo>("installer_check_latest");
+            if (active && latest?.version) {
+              setInspect((prev) => ({ ...prev, newVersion: latest.version }));
+              setLatestResolved(true);
+            }
+          } catch {
+            // Keep bundled fallback display cleanly if offline; installer_run reports network errors on retry
+          } finally {
+            if (active) setCheckingLatest(false);
+          }
         }
       })
       .catch(() => {});
@@ -357,12 +390,15 @@ export const InstallerApp: React.FC = () => {
           removeUserData,
         });
       } else {
-        await invoke("installer_run", {
+        const installedVer = await invoke<string>("installer_run", {
           installDir: inspect.installDir,
           createDesktopShortcut: desktopShortcut,
           createStartMenuShortcut: startMenuShortcut,
           appLanguage: inspect.mode === "install" ? appLang : null,
         });
+        if (typeof installedVer === "string" && installedVer.trim()) {
+          setInspect((prev) => ({ ...prev, newVersion: installedVer.trim() }));
+        }
       }
 
       setPct(100);
@@ -393,9 +429,17 @@ export const InstallerApp: React.FC = () => {
   const isUpdate = inspect.mode === "update";
   const isUninstall = inspect.mode === "uninstall";
   const isWebInstaller = !inspect.hasPayload && !isUninstall;
+  const normVer = (v?: string | null) => (v || "").trim().replace(/^v/i, "");
+  const isAlreadyLatest =
+    isUpdate &&
+    !!inspect.existingVersion &&
+    normVer(inspect.existingVersion) === normVer(inspect.newVersion) &&
+    (!inspect.isEvergreen || latestResolved || !checkingLatest);
 
   const badgeText = isUninstall
     ? t.uninstallBadge
+    : isAlreadyLatest
+    ? t.upToDateBadge
     : isUpdate
     ? t.updateBadge
     : t.installBadge;
@@ -526,23 +570,49 @@ export const InstallerApp: React.FC = () => {
                         <span>
                           {t.installedLabel}: v{inspect.existingVersion}
                         </span>
-                        <span>→</span>
-                        <span>
-                          {t.targetLabel}: v{inspect.newVersion}
-                        </span>
+                        {checkingLatest ? (
+                          <>
+                            <span>·</span>
+                            <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                            <span>{t.checkingLatestShort}</span>
+                          </>
+                        ) : isAlreadyLatest ? (
+                          <>
+                            <span>·</span>
+                            <span>{t.upToDateShort}</span>
+                          </>
+                        ) : (
+                          <>
+                            <span>→</span>
+                            <span>
+                              {t.targetLabel}: v{inspect.newVersion}
+                            </span>
+                          </>
+                        )}
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--fl-accent-soft)] text-[var(--fl-accent)] font-semibold">
-                        <Sparkles className="w-3 h-3" />
-                        <span>
-                          {t.versionLabel} v{inspect.newVersion}
-                        </span>
+                        {checkingLatest ? (
+                          <>
+                            <RefreshCw className="w-3 h-3 animate-spin" />
+                            <span>{t.checkingLatestShort}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles className="w-3 h-3" />
+                            <span>
+                              {t.versionLabel} v{inspect.newVersion}
+                            </span>
+                          </>
+                        )}
                       </span>
                     )}
                     {isWebInstaller && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#6366F1]/12 text-[#6366F1] font-semibold">
                         <HardDriveDownload className="w-3 h-3" />
-                        <span>{t.webInstallerBadge} · 8x</span>
+                        <span>
+                          {inspect.isEvergreen ? t.evergreenBadge : t.webInstallerBadge} · 8x
+                        </span>
                       </span>
                     )}
                   </div>
@@ -692,6 +762,8 @@ export const InstallerApp: React.FC = () => {
                 <span>
                   {isUninstall
                     ? t.startUninstall
+                    : isAlreadyLatest
+                    ? t.startReinstall
                     : isUpdate
                     ? t.startUpdate
                     : t.startInstall}
@@ -755,6 +827,11 @@ export const InstallerApp: React.FC = () => {
                   : isUpdate
                   ? t.completeUpdateTitle
                   : t.completeInstallTitle}
+                {!isUninstall && (
+                  <span className="ms-1.5 text-[13px] font-mono-tabular text-[#10B981]">
+                    v{inspect.newVersion}
+                  </span>
+                )}
               </h2>
               <p className="text-[12.5px] text-[var(--fl-sub)] max-w-[420px] leading-relaxed">
                 {isUninstall

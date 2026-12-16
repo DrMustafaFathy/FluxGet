@@ -46,6 +46,22 @@ struct InstallerInspectInfo {
     install_dir: String,
     running_pid_count: usize,
     has_payload: bool,
+    is_evergreen: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LatestReleaseInfo {
+    version: String,
+    tag_name: String,
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedPayloadTarget {
+    version: String,
+    tag_name: String,
+    url: String,
+    sha256: Option<String>,
 }
 
 fn hidden_cmd(program: &str) -> Command {
@@ -343,6 +359,11 @@ fn installer_inspect() -> InstallerInspectInfo {
         "install".to_string()
     };
 
+    let is_pinned = BUILD_PAYLOAD_TAG
+        .map(str::trim)
+        .map(|s| !s.is_empty())
+        .unwrap_or(false);
+
     InstallerInspectInfo {
         mode,
         new_version: SETUP_VERSION.to_string(),
@@ -350,7 +371,22 @@ fn installer_inspect() -> InstallerInspectInfo {
         install_dir: install_dir.to_string_lossy().to_string(),
         running_pid_count: count_running_fluxget(),
         has_payload,
+        is_evergreen: !has_payload && !is_pinned && !is_uninstaller_name && !uninstall_flag,
     }
+}
+
+#[tauri::command]
+async fn installer_check_latest() -> Result<LatestReleaseInfo, String> {
+    let client = reqwest::Client::builder()
+        .user_agent(format!("FluxGet-WebInstaller/{SETUP_VERSION}"))
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("Failed to initialize HTTP client: {e}"))?;
+    let target = resolve_payload_target(&client).await?;
+    Ok(LatestReleaseInfo {
+        version: target.version,
+        tag_name: target.tag_name,
+    })
 }
 
 #[tauri::command]
@@ -404,7 +440,7 @@ fn create_windows_shortcut(lnk_path: &Path, target_exe: &Path, work_dir: &Path) 
     Ok(())
 }
 
-fn write_uninstall_registry(install_dir: &Path) {
+fn write_uninstall_registry(install_dir: &Path, installed_version: &str) {
     #[cfg(target_os = "windows")]
     {
         let exe_str = install_dir.join("FluxGet.exe").to_string_lossy().to_string();
@@ -414,10 +450,16 @@ fn write_uninstall_registry(install_dir: &Path) {
             .to_string();
         let uninst_cmd = format!("\"{}\" --uninstall", uninst_exe);
         let dir_str = install_dir.to_string_lossy().to_string();
+        let version_clean = installed_version.trim().trim_start_matches(['v', 'V']);
+        let display_ver = if version_clean.is_empty() {
+            SETUP_VERSION
+        } else {
+            version_clean
+        };
 
         let sz_entries: [(&str, &str); 7] = [
             ("DisplayName", "FluxGet"),
-            ("DisplayVersion", SETUP_VERSION),
+            ("DisplayVersion", display_ver),
             ("Publisher", "FluxGet"),
             ("InstallLocation", &dir_str),
             ("DisplayIcon", &exe_str),
@@ -496,7 +538,7 @@ fn write_uninstall_registry(install_dir: &Path) {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = install_dir;
+        let _ = (install_dir, installed_version);
     }
 }
 
@@ -623,94 +665,189 @@ fn parse_content_range_total(val: &str) -> Option<u64> {
     trimmed.parse::<u64>().ok()
 }
 
-async fn resolve_payload_target(client: &reqwest::Client) -> (String, Option<String>) {
-    let tag = BUILD_PAYLOAD_TAG
+fn extract_sha256_digest(asset: &serde_json::Value) -> Option<String> {
+    asset
+        .get("digest")
+        .and_then(|d| d.as_str())
+        .and_then(|raw| {
+            let cleaned = raw
+                .trim()
+                .strip_prefix("sha256:")
+                .or_else(|| raw.trim().strip_prefix("SHA256:"))
+                .unwrap_or(raw.trim())
+                .trim()
+                .to_ascii_lowercase();
+            if cleaned.len() == 64 && cleaned.bytes().all(|b| b.is_ascii_hexdigit()) {
+                Some(cleaned)
+            } else {
+                None
+            }
+        })
+}
+
+fn clean_version_from_tag(tag: &str) -> String {
+    let trimmed = tag.trim().trim_start_matches(['v', 'V']);
+    if trimmed.is_empty() {
+        SETUP_VERSION.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn extract_version_from_payload_name(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("fluxget-payload-v") {
+        if let Some(ver) = rest.strip_suffix("-win64.zip") {
+            let v = ver.trim();
+            if !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+async fn resolve_latest_tag_via_redirect(client: &reqwest::Client) -> Option<String> {
+    let latest_web_url = format!("https://github.com/{GITHUB_REPO}/releases/latest");
+    for use_head in [true, false] {
+        let req = if use_head {
+            client.head(&latest_web_url)
+        } else {
+            client.get(&latest_web_url)
+        };
+        if let Ok(resp) = req.timeout(Duration::from_secs(12)).send().await {
+            let final_url = resp.url().clone();
+            if is_trusted_github_url(final_url.as_str()) {
+                if let Some((_, tag)) = final_url.path().rsplit_once("/releases/tag/") {
+                    let clean = tag.trim().trim_matches('/');
+                    if !clean.is_empty() {
+                        return Some(clean.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn resolve_payload_target(client: &reqwest::Client) -> Result<ResolvedPayloadTarget, String> {
+    let pinned_tag = BUILD_PAYLOAD_TAG
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| format!("v{SETUP_VERSION}"));
-    let preferred_asset = BUILD_PAYLOAD_ASSET
+        .map(|s| s.to_string());
+    let pinned_asset = BUILD_PAYLOAD_ASSET
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| format!("FluxGet-Payload-v{SETUP_VERSION}-win64.zip"));
+        .map(|s| s.to_string());
 
-    let fallback_url = format!(
-        "https://github.com/{GITHUB_REPO}/releases/download/{tag}/{preferred_asset}"
-    );
-    let api_url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/tags/{tag}");
+    let api_url = match &pinned_tag {
+        Some(tag) => format!("https://api.github.com/repos/{GITHUB_REPO}/releases/tags/{tag}"),
+        None => format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest"),
+    };
 
-    let Ok(resp) = client
+    if let Ok(resp) = client
         .get(&api_url)
         .header(ACCEPT, "application/vnd.github+json")
         .timeout(Duration::from_secs(12))
         .send()
         .await
-    else {
-        return (fallback_url, None);
-    };
+    {
+        if resp.status().is_success() {
+            if let Ok(body_bytes) = resp.bytes().await {
+                if let Ok(release) = serde_json::from_slice::<serde_json::Value>(&body_bytes) {
+                    let release_tag = release
+                        .get("tag_name")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                        .or_else(|| pinned_tag.clone())
+                        .unwrap_or_else(|| format!("v{SETUP_VERSION}"));
 
-    if !resp.status().is_success() {
-        return (fallback_url, None);
-    }
-
-    let Ok(body_bytes) = resp.bytes().await else {
-        return (fallback_url, None);
-    };
-    let Ok(release) = serde_json::from_slice::<serde_json::Value>(&body_bytes) else {
-        return (fallback_url, None);
-    };
-
-    let Some(assets) = release.get("assets").and_then(|v| v.as_array()) else {
-        return (fallback_url, None);
-    };
-
-    let chosen = assets
-        .iter()
-        .find(|a| {
-            a.get("name")
-                .and_then(|n| n.as_str())
-                .map(|n| n.eq_ignore_ascii_case(&preferred_asset))
-                .unwrap_or(false)
-        })
-        .or_else(|| {
-            assets.iter().find(|a| {
-                a.get("name")
-                    .and_then(|n| n.as_str())
-                    .map(|n| {
-                        let lower = n.trim().to_ascii_lowercase();
-                        lower.starts_with("fluxget-payload-") && lower.ends_with(".zip")
-                    })
-                    .unwrap_or(false)
-            })
-        });
-
-    if let Some(asset) = chosen {
-        if let Some(dl_url) = asset.get("browser_download_url").and_then(|u| u.as_str()) {
-            if is_trusted_github_url(dl_url) {
-                let sha256 = asset
-                    .get("digest")
-                    .and_then(|d| d.as_str())
-                    .and_then(|raw| {
-                        let cleaned = raw
-                            .trim()
-                            .strip_prefix("sha256:")
-                            .or_else(|| raw.trim().strip_prefix("SHA256:"))
-                            .unwrap_or(raw.trim())
-                            .trim()
-                            .to_ascii_lowercase();
-                        if cleaned.len() == 64 && cleaned.bytes().all(|b| b.is_ascii_hexdigit()) {
-                            Some(cleaned)
+                    if let Some(assets) = release.get("assets").and_then(|v| v.as_array()) {
+                        let chosen = if let Some(ref pref) = pinned_asset {
+                            assets.iter().find(|a| {
+                                a.get("name")
+                                    .and_then(|n| n.as_str())
+                                    .map(|n| n.eq_ignore_ascii_case(pref))
+                                    .unwrap_or(false)
+                            })
                         } else {
-                            None
+                            let expected_name = format!(
+                                "FluxGet-Payload-v{}-win64.zip",
+                                clean_version_from_tag(&release_tag)
+                            );
+                            assets.iter().find(|a| {
+                                a.get("name")
+                                    .and_then(|n| n.as_str())
+                                    .map(|n| n.eq_ignore_ascii_case(&expected_name))
+                                    .unwrap_or(false)
+                            })
                         }
-                    });
-                return (dl_url.to_string(), sha256);
+                        .or_else(|| {
+                            assets.iter().find(|a| {
+                                a.get("name")
+                                    .and_then(|n| n.as_str())
+                                    .map(|n| {
+                                        let lower = n.trim().to_ascii_lowercase();
+                                        lower.starts_with("fluxget-payload-")
+                                            && lower.ends_with(".zip")
+                                    })
+                                    .unwrap_or(false)
+                            })
+                        });
+
+                        if let Some(asset) = chosen {
+                            if let Some(dl_url) =
+                                asset.get("browser_download_url").and_then(|u| u.as_str())
+                            {
+                                if is_trusted_github_url(dl_url) {
+                                    let ver_from_asset = asset
+                                        .get("name")
+                                        .and_then(|n| n.as_str())
+                                        .and_then(extract_version_from_payload_name);
+                                    let version = ver_from_asset
+                                        .unwrap_or_else(|| clean_version_from_tag(&release_tag));
+                                    return Ok(ResolvedPayloadTarget {
+                                        version,
+                                        tag_name: release_tag,
+                                        url: dl_url.to_string(),
+                                        sha256: extract_sha256_digest(asset),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
-    (fallback_url, None)
+    // Fallback (avoids GitHub API unauthenticated rate limits): follow /releases/latest HTML redirect
+    let fallback_tag = if let Some(tag) = pinned_tag {
+        tag
+    } else {
+        resolve_latest_tag_via_redirect(client)
+            .await
+            .ok_or_else(|| {
+                "Could not reach GitHub Releases to check the latest FluxGet version.".to_string()
+            })?
+    };
+
+    let clean_ver = clean_version_from_tag(&fallback_tag);
+    let fallback_asset = pinned_asset
+        .unwrap_or_else(|| format!("FluxGet-Payload-v{clean_ver}-win64.zip"));
+    let fallback_url = format!(
+        "https://github.com/{GITHUB_REPO}/releases/download/{fallback_tag}/{fallback_asset}"
+    );
+
+    Ok(ResolvedPayloadTarget {
+        version: clean_ver,
+        tag_name: fallback_tag,
+        url: fallback_url,
+        sha256: None,
+    })
 }
 
 async fn probe_download(
@@ -879,7 +1016,7 @@ async fn download_segment_with_retry(
     Err(last_err)
 }
 
-async fn download_payload_multi_segment(app: &AppHandle, dest_zip: &Path) -> Result<(), String> {
+async fn download_payload_multi_segment(app: &AppHandle, dest_zip: &Path) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .user_agent(format!("FluxGet-WebInstaller/{SETUP_VERSION}"))
         .connect_timeout(Duration::from_secs(15))
@@ -887,7 +1024,10 @@ async fn download_payload_multi_segment(app: &AppHandle, dest_zip: &Path) -> Res
         .map_err(|e| format!("Failed to initialize HTTP client: {e}"))?;
 
     emit_progress(app, 6, "downloading", "");
-    let (initial_url, expected_sha256) = resolve_payload_target(&client).await;
+    let target = resolve_payload_target(&client).await?;
+    let resolved_version = target.version;
+    let initial_url = target.url;
+    let expected_sha256 = target.sha256;
     let (final_url, total_opt, supports_range) = probe_download(&client, &initial_url).await?;
 
     let total_size = total_opt.unwrap_or(0);
@@ -1100,7 +1240,7 @@ async fn download_payload_multi_segment(app: &AppHandle, dest_zip: &Path) -> Res
         return Err(e);
     }
 
-    Ok(())
+    Ok(resolved_version)
 }
 
 fn write_first_launch_language_pref(app_language: Option<&str>) {
@@ -1152,7 +1292,7 @@ async fn installer_run(
     create_desktop_shortcut: bool,
     create_start_menu_shortcut: bool,
     app_language: Option<String>,
-) -> Result<bool, String> {
+) -> Result<String, String> {
     let target_dir = PathBuf::from(install_dir.trim());
     if target_dir.as_os_str().is_empty() {
         return Err("Install directory cannot be empty".to_string());
@@ -1164,13 +1304,15 @@ async fn installer_run(
     let temp_zip = env::temp_dir().join(format!("fluxget-setup-{}.zip", std::process::id()));
 
     let is_web_mode = sfx_footer.is_none();
-    if is_web_mode {
-        download_payload_multi_segment(&app, &temp_zip).await?;
-    }
+    let installed_version = if is_web_mode {
+        download_payload_multi_segment(&app, &temp_zip).await?
+    } else {
+        SETUP_VERSION.to_string()
+    };
 
     let app_clone = app.clone();
-    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
-        let res: Result<bool, String> = (|| {
+    tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        let res: Result<String, String> = (|| {
             let stop_pct = if is_web_mode { 67 } else { 10 };
             emit_progress(&app_clone, stop_pct, "stopping", "FluxGet.exe");
             kill_running_fluxget();
@@ -1290,14 +1432,14 @@ async fn installer_run(
                 &app_clone,
                 if is_web_mode { 97 } else { 96 },
                 "registry",
-                "Windows Apps & Features",
+                &format!("FluxGet v{}", installed_version),
             );
-            write_uninstall_registry(&target_dir);
+            write_uninstall_registry(&target_dir, &installed_version);
             register_native_messaging_hosts_for_install(&target_dir);
             write_first_launch_language_pref(chosen_app_language.as_deref());
 
             emit_progress(&app_clone, 100, "done", "");
-            Ok(true)
+            Ok(installed_version)
         })();
 
         let _ = fs::remove_file(&temp_zip);
@@ -1464,6 +1606,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             installer_inspect,
+            installer_check_latest,
             installer_set_theme,
             installer_select_dir,
             installer_run,

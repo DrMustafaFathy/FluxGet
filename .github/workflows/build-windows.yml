@@ -206,7 +206,7 @@ jobs:
           $ver = "${{ steps.meta.outputs.version }}"
           $tag = "${{ steps.meta.outputs.tag_name }}"
           $payloadZipName = "FluxGet-Payload-v$ver-win64.zip"
-          $webSetupName = "FluxGet-WebSetup-v$ver-win64.exe"
+          $webSetupName = "FluxGet-WebSetup-win64.exe"
           $fullSetupName = "FluxGet-Setup-v$ver-win64.exe"
 
           Compress-Archive -Path "browser-extension/*" -DestinationPath "FluxGet-Browser-Extension.zip" -Force
@@ -229,8 +229,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path "src-tauri/installer/icons" | Out-Null
           Copy-Item -Path "src-tauri/icons/*" -Destination "src-tauri/installer/icons" -Recurse -Force
 
-          $env:FLUXGET_PAYLOAD_TAG = $tag
-          $env:FLUXGET_PAYLOAD_ASSET = $payloadZipName
+          # Production WebSetup builds in Evergreen mode (no pinned FLUXGET_PAYLOAD_TAG/ASSET)
+          # so a single FluxGet-WebSetup-win64.exe always resolves and installs the latest release.
+          Remove-Item Env:FLUXGET_PAYLOAD_TAG -ErrorAction SilentlyContinue
+          Remove-Item Env:FLUXGET_PAYLOAD_ASSET -ErrorAction SilentlyContinue
 
           cargo clean --manifest-path "src-tauri/installer/Cargo.toml" -p fluxget-setup
           if (Test-Path "src-tauri/installer/Cargo.lock") {
@@ -283,7 +285,7 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            FluxGet-WebSetup-v${{ steps.meta.outputs.version }}-win64.exe
+            FluxGet-WebSetup-win64.exe
             FluxGet-Setup-v${{ steps.meta.outputs.version }}-win64.exe
             FluxGet-Payload-v${{ steps.meta.outputs.version }}-win64.zip
             FluxGet-Browser-Extension.zip

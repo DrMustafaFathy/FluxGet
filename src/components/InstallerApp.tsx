@@ -66,6 +66,9 @@ const COPY = {
       "ملاحظة: سجل التنزيلات والإعدادات الحالية محفوظة تلقائياً ولن تتأثر.",
     runningNotice:
       "سيتم إغلاق النسخة المفتوحة من FluxGet تلقائياً قبل المتابعة.",
+    webInstallerBadge: "مثبّت ويب خفيف",
+    webInstallerNote:
+      "سيتم تنزيل حزمة FluxGet بسرعة عالية عبر اتصالات متعددة (8x) ثم التثبيت تلقائياً.",
     removeUserData: "حذف الإعدادات وسجل التنزيلات أيضاً (ملفاتك المحمّلة لن تُحذف)",
     startInstall: "بدء التثبيت",
     startUpdate: "تحديث الآن",
@@ -88,6 +91,8 @@ const COPY = {
     errorTitle: "تعذر إكمال العملية",
     previewTag: "معاينة الواجهة",
     steps: {
+      downloading: "تنزيل حزمة FluxGet (اتصالات متعددة)...",
+      verifying: "التحقق من سلامة الحزمة (SHA-256)...",
       stopping: "إيقاف النسخة قيد التشغيل...",
       extracting: "استخراج ملفات البرنامج والمحركات...",
       uninstaller: "إعداد أداة التحديث والإزالة...",
@@ -123,6 +128,9 @@ const COPY = {
       "Your existing download queue, history, and preferences are preserved safely.",
     runningNotice:
       "Any running FluxGet process will close automatically before files are updated.",
+    webInstallerBadge: "Web Installer",
+    webInstallerNote:
+      "Lightweight installer: fetches the FluxGet package at full speed using 8x multi-connection acceleration.",
     removeUserData:
       "Also remove app settings and history database (your downloads stay safe)",
     startInstall: "Install FluxGet",
@@ -147,6 +155,8 @@ const COPY = {
     errorTitle: "Operation Failed",
     previewTag: "UI Preview",
     steps: {
+      downloading: "Downloading FluxGet package (8x multi-connection)...",
+      verifying: "Verifying package integrity (SHA-256)...",
       stopping: "Closing running FluxGet instance...",
       extracting: "Extracting FluxGet & media engines...",
       uninstaller: "Preparing updater & uninstaller...",
@@ -182,7 +192,7 @@ export const InstallerApp: React.FC = () => {
     existingVersion: queryParams.get("mode") === "update" ? "0.9.4" : null,
     installDir: "C:\\Users\\User\\AppData\\Local\\FluxGet",
     runningPidCount: 0,
-    hasPayload: true,
+    hasPayload: queryParams.get("web") !== "1",
   });
 
   const [stage, setStage] = useState<InstallerStage>("ready");
@@ -284,6 +294,19 @@ export const InstallerApp: React.FC = () => {
             [88, "registry", "HKCU\\...\\Uninstall\\FluxGet"],
             [100, "done", ""],
           ]
+        : !inspect.hasPayload
+        ? [
+            [14, "downloading", "21.4 MB / 108.6 MB · 18.2 MB/s (8x)"],
+            [44, "downloading", "74.0 MB / 108.6 MB · 21.5 MB/s (8x)"],
+            [65, "verifying", "SHA-256 & ZIP"],
+            [67, "stopping", "FluxGet.exe"],
+            [78, "extracting", "FluxGet.exe"],
+            [88, "extracting", "resources/bin/yt-dlp.exe & ffmpeg.exe"],
+            [92, "uninstaller", "FluxGet-Uninstaller.exe"],
+            [96, "shortcuts", "FluxGet.lnk"],
+            [98, "registry", "FluxGet v" + inspect.newVersion],
+            [100, "done", ""],
+          ]
         : [
             [12, "stopping", "FluxGet.exe"],
             [36, "extracting", "FluxGet.exe"],
@@ -306,7 +329,13 @@ export const InstallerApp: React.FC = () => {
   const handleStartAction = async () => {
     setErrorMsg("");
     setPct(4);
-    setStepKey(inspect.mode === "uninstall" ? "cleaning" : "stopping");
+    setStepKey(
+      inspect.mode === "uninstall"
+        ? "cleaning"
+        : !inspect.hasPayload
+        ? "downloading"
+        : "stopping"
+    );
     setDetailText("");
     setStage("running");
 
@@ -369,6 +398,7 @@ export const InstallerApp: React.FC = () => {
 
   const isUpdate = inspect.mode === "update";
   const isUninstall = inspect.mode === "uninstall";
+  const isWebInstaller = !inspect.hasPayload && !isUninstall;
 
   const badgeText = isUninstall
     ? t.uninstallBadge
@@ -511,6 +541,12 @@ export const InstallerApp: React.FC = () => {
                         </span>
                       </span>
                     )}
+                    {isWebInstaller && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#6366F1]/12 text-[#6366F1] font-semibold">
+                        <HardDriveDownload className="w-3 h-3" />
+                        <span>{t.webInstallerBadge} · 8x</span>
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -564,10 +600,11 @@ export const InstallerApp: React.FC = () => {
                     </label>
                   </div>
 
-                  {(isUpdate || inspect.runningPidCount > 0) && (
+                  {(isWebInstaller || isUpdate || inspect.runningPidCount > 0) && (
                     <div className="flex items-start gap-2.5 p-3 rounded-xl bg-[#10B981]/10 border border-[#10B981]/20 text-[11.5px] text-[#10B981]">
                       <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
                       <div className="space-y-0.5">
+                        {isWebInstaller && <p>{t.webInstallerNote}</p>}
                         {isUpdate && <p>{t.preserveNote}</p>}
                         {inspect.runningPidCount > 0 && <p>{t.runningNotice}</p>}
                       </div>

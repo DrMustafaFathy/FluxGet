@@ -1,13 +1,21 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use futures_util::future::join_all;
+use futures_util::StreamExt;
+use reqwest::header::{ACCEPT, ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 use serde::Serialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use tokio::io::AsyncWriteExt;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -17,6 +25,10 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const SETUP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const SFX_MAGIC: &[u8; 8] = b"FXGTPKG1";
+const GITHUB_REPO: &str = "DrMustafaFathy/FluxGet";
+const BUILD_PAYLOAD_TAG: Option<&str> = option_env!("FLUXGET_PAYLOAD_TAG");
+const BUILD_PAYLOAD_ASSET: Option<&str> = option_env!("FLUXGET_PAYLOAD_ASSET");
+const WEB_CONNECTIONS: usize = 8;
 const UNINSTALL_REG_KEY: &str =
     r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\FluxGet";
 const UNINSTALL_REG_KEY_HKLM: &str =
@@ -556,6 +568,538 @@ fn register_native_messaging_hosts_for_install(install_dir: &Path) {
     }
 }
 
+fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{} B", bytes)
+    }
+}
+
+fn format_speed(bytes_per_sec: f64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    if bytes_per_sec >= MB {
+        format!("{:.1} MB/s", bytes_per_sec / MB)
+    } else if bytes_per_sec >= KB {
+        format!("{:.0} KB/s", bytes_per_sec / KB)
+    } else {
+        format!("{:.0} B/s", bytes_per_sec.max(0.0))
+    }
+}
+
+fn is_trusted_github_url(raw: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    matches!(
+        parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+        Some(
+            "github.com"
+                | "objects.githubusercontent.com"
+                | "github-releases.githubusercontent.com"
+                | "release-assets.githubusercontent.com"
+        )
+    )
+}
+
+fn parse_content_range_total(val: &str) -> Option<u64> {
+    let (_, total_str) = val.rsplit_once('/')?;
+    let trimmed = total_str.trim();
+    if trimmed == "*" {
+        return None;
+    }
+    trimmed.parse::<u64>().ok()
+}
+
+async fn resolve_payload_target(client: &reqwest::Client) -> (String, Option<String>) {
+    let tag = BUILD_PAYLOAD_TAG
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("v{SETUP_VERSION}"));
+    let preferred_asset = BUILD_PAYLOAD_ASSET
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("FluxGet-Payload-v{SETUP_VERSION}-win64.zip"));
+
+    let fallback_url = format!(
+        "https://github.com/{GITHUB_REPO}/releases/download/{tag}/{preferred_asset}"
+    );
+    let api_url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/tags/{tag}");
+
+    let Ok(resp) = client
+        .get(&api_url)
+        .header(ACCEPT, "application/vnd.github+json")
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+    else {
+        return (fallback_url, None);
+    };
+
+    if !resp.status().is_success() {
+        return (fallback_url, None);
+    }
+
+    let Ok(release) = resp.json::<serde_json::Value>().await else {
+        return (fallback_url, None);
+    };
+
+    let Some(assets) = release.get("assets").and_then(|v| v.as_array()) else {
+        return (fallback_url, None);
+    };
+
+    let chosen = assets
+        .iter()
+        .find(|a| {
+            a.get("name")
+                .and_then(|n| n.as_str())
+                .map(|n| n.eq_ignore_ascii_case(&preferred_asset))
+                .unwrap_or(false)
+        })
+        .or_else(|| {
+            assets.iter().find(|a| {
+                a.get("name")
+                    .and_then(|n| n.as_str())
+                    .map(|n| {
+                        let lower = n.trim().to_ascii_lowercase();
+                        lower.starts_with("fluxget-payload-") && lower.ends_with(".zip")
+                    })
+                    .unwrap_or(false)
+            })
+        });
+
+    if let Some(asset) = chosen {
+        if let Some(dl_url) = asset.get("browser_download_url").and_then(|u| u.as_str()) {
+            if is_trusted_github_url(dl_url) {
+                let sha256 = asset
+                    .get("digest")
+                    .and_then(|d| d.as_str())
+                    .and_then(|raw| {
+                        let cleaned = raw
+                            .trim()
+                            .strip_prefix("sha256:")
+                            .or_else(|| raw.trim().strip_prefix("SHA256:"))
+                            .unwrap_or(raw.trim())
+                            .trim()
+                            .to_ascii_lowercase();
+                        if cleaned.len() == 64 && cleaned.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            Some(cleaned)
+                        } else {
+                            None
+                        }
+                    });
+                return (dl_url.to_string(), sha256);
+            }
+        }
+    }
+
+    (fallback_url, None)
+}
+
+async fn probe_download(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<(String, Option<u64>, bool), String> {
+    let mut final_url = url.to_string();
+    let mut total_len: Option<u64> = None;
+    let mut supports_range = false;
+
+    if let Ok(head_resp) = client.head(url).timeout(Duration::from_secs(20)).send().await {
+        if head_resp.status().is_success() {
+            let redirected = head_resp.url().to_string();
+            if !is_trusted_github_url(&redirected) {
+                return Err(format!(
+                    "Refusing redirect to untrusted host: {}",
+                    head_resp.url()
+                ));
+            }
+            final_url = redirected;
+            total_len = head_resp
+                .headers()
+                .get(CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .or_else(|| head_resp.content_length());
+            supports_range = head_resp
+                .headers()
+                .get(ACCEPT_RANGES)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_ascii_lowercase().contains("bytes"))
+                .unwrap_or(false);
+        }
+    }
+
+    if total_len.is_none() || !supports_range {
+        let probe_resp = client
+            .get(&final_url)
+            .header(RANGE, "bytes=0-0")
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(|e| format!("Failed to reach FluxGet release server: {e}"))?;
+
+        if !probe_resp.status().is_success()
+            && probe_resp.status() != reqwest::StatusCode::PARTIAL_CONTENT
+        {
+            return Err(format!(
+                "Release package request returned HTTP {}",
+                probe_resp.status()
+            ));
+        }
+
+        let probe_final = probe_resp.url().to_string();
+        if !is_trusted_github_url(&probe_final) {
+            return Err(format!(
+                "Refusing redirect to untrusted host: {}",
+                probe_resp.url()
+            ));
+        }
+        final_url = probe_final;
+
+        if probe_resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+            supports_range = true;
+            if total_len.is_none() {
+                total_len = probe_resp
+                    .headers()
+                    .get(CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(parse_content_range_total);
+            }
+        } else if total_len.is_none() {
+            total_len = probe_resp
+                .headers()
+                .get(CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .or_else(|| probe_resp.content_length());
+        }
+    }
+
+    Ok((final_url, total_len, supports_range))
+}
+
+async fn download_segment_with_retry(
+    client: reqwest::Client,
+    url: String,
+    start: u64,
+    end: u64,
+    part_path: PathBuf,
+    downloaded: Arc<AtomicU64>,
+    cancel_flag: Arc<AtomicBool>,
+) -> Result<(), String> {
+    let expected_len = end - start + 1;
+    let range_header = format!("bytes={start}-{end}");
+    let mut last_err = String::from("segment download failed");
+
+    for attempt in 0..3 {
+        if cancel_flag.load(Ordering::Relaxed) {
+            return Err("Download cancelled".to_string());
+        }
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(450 * attempt as u64)).await;
+        }
+
+        let mut seg_written: u64 = 0;
+        let res: Result<(), String> = async {
+            let resp = client
+                .get(&url)
+                .header(RANGE, &range_header)
+                .timeout(Duration::from_secs(120))
+                .send()
+                .await
+                .map_err(|e| format!("Connection error: {e}"))?;
+
+            if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                return Err(format!("Unexpected HTTP status {} for range", resp.status()));
+            }
+
+            let file = tokio::fs::File::create(&part_path)
+                .await
+                .map_err(|e| format!("Temp file error: {e}"))?;
+            let mut writer = tokio::io::BufWriter::with_capacity(262_144, file);
+            let mut stream = resp.bytes_stream();
+
+            while let Some(chunk_res) = stream.next().await {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return Err("Download cancelled".to_string());
+                }
+                let chunk = chunk_res.map_err(|e| format!("Stream read error: {e}"))?;
+                let len = chunk.len() as u64;
+                writer
+                    .write_all(&chunk)
+                    .await
+                    .map_err(|e| format!("Disk write error: {e}"))?;
+                seg_written += len;
+                downloaded.fetch_add(len, Ordering::Relaxed);
+            }
+
+            writer
+                .flush()
+                .await
+                .map_err(|e| format!("Disk flush error: {e}"))?;
+
+            if seg_written != expected_len {
+                return Err(format!(
+                    "Incomplete segment: expected {expected_len} bytes, got {seg_written}"
+                ));
+            }
+            Ok(())
+        }
+        .await;
+
+        match res {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                if seg_written > 0 {
+                    downloaded.fetch_sub(seg_written, Ordering::Relaxed);
+                }
+                last_err = e;
+            }
+        }
+    }
+
+    cancel_flag.store(true, Ordering::Relaxed);
+    Err(last_err)
+}
+
+async fn download_payload_multi_segment(app: &AppHandle, dest_zip: &Path) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .user_agent(format!("FluxGet-WebInstaller/{SETUP_VERSION}"))
+        .connect_timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Failed to initialize HTTP client: {e}"))?;
+
+    emit_progress(app, 6, "downloading", "");
+    let (initial_url, expected_sha256) = resolve_payload_target(&client).await;
+    let (final_url, total_opt, supports_range) = probe_download(&client, &initial_url).await?;
+
+    let total_size = total_opt.unwrap_or(0);
+    let use_multi = supports_range && total_size >= 2 * 1024 * 1024;
+    let conn_count = if use_multi { WEB_CONNECTIONS } else { 1 };
+
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+
+    let app_ticker = app.clone();
+    let dl_ticker = Arc::clone(&downloaded);
+    let done_ticker = Arc::clone(&done_flag);
+    let ticker_handle = tokio::spawn(async move {
+        let mut last_bytes: u64 = 0;
+        let mut last_tick = Instant::now();
+        let mut smoothed_speed: f64 = 0.0;
+
+        while !done_ticker.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(160)).await;
+            if done_ticker.load(Ordering::Relaxed) {
+                break;
+            }
+
+            let cur = dl_ticker.load(Ordering::Relaxed);
+            let dt = last_tick.elapsed().as_secs_f64().max(0.05);
+            let delta = cur.saturating_sub(last_bytes);
+            let inst_speed = delta as f64 / dt;
+            smoothed_speed = if smoothed_speed <= 0.0 {
+                inst_speed
+            } else {
+                smoothed_speed * 0.65 + inst_speed * 0.35
+            };
+            last_bytes = cur;
+            last_tick = Instant::now();
+
+            let (pct, detail) = if total_size > 0 {
+                let capped = cur.min(total_size);
+                let pct = 6 + ((capped * 58) / total_size) as u32;
+                let detail = format!(
+                    "{} / {} · {} ({}x)",
+                    format_bytes(capped),
+                    format_bytes(total_size),
+                    format_speed(smoothed_speed),
+                    conn_count
+                );
+                (pct, detail)
+            } else {
+                (
+                    24,
+                    format!("{} · {}", format_bytes(cur), format_speed(smoothed_speed)),
+                )
+            };
+            emit_progress(&app_ticker, pct, "downloading", &detail);
+        }
+    });
+
+    let download_result: Result<(), String> = if use_multi {
+        let pid = std::process::id();
+        let tmp_dir = env::temp_dir();
+        let chunk_size = total_size / WEB_CONNECTIONS as u64;
+        let mut part_paths = Vec::with_capacity(WEB_CONNECTIONS);
+        let mut handles = Vec::with_capacity(WEB_CONNECTIONS);
+
+        for idx in 0..WEB_CONNECTIONS {
+            let start = idx as u64 * chunk_size;
+            let end = if idx + 1 == WEB_CONNECTIONS {
+                total_size - 1
+            } else {
+                (idx as u64 + 1) * chunk_size - 1
+            };
+            let part_path = tmp_dir.join(format!("fluxget-setup-{pid}-part-{idx}.tmp"));
+            part_paths.push(part_path.clone());
+
+            handles.push(tokio::spawn(download_segment_with_retry(
+                client.clone(),
+                final_url.clone(),
+                start,
+                end,
+                part_path,
+                Arc::clone(&downloaded),
+                Arc::clone(&cancel_flag),
+            )));
+        }
+
+        let results = join_all(handles).await;
+        done_flag.store(true, Ordering::Relaxed);
+        let _ = ticker_handle.await;
+
+        let mut first_err: Option<String> = None;
+        for r in results {
+            match r {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+                Err(join_err) => {
+                    if first_err.is_none() {
+                        first_err = Some(join_err.to_string());
+                    }
+                }
+            }
+        }
+
+        if let Some(err) = first_err {
+            for p in &part_paths {
+                let _ = fs::remove_file(p);
+            }
+            Err(err)
+        } else {
+            let dest_owned = dest_zip.to_path_buf();
+            let parts_owned = part_paths.clone();
+            let merge_res = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+                let mut out = File::create(&dest_owned).map_err(|e| e.to_string())?;
+                for part in &parts_owned {
+                    {
+                        let mut src = File::open(part).map_err(|e| e.to_string())?;
+                        io::copy(&mut src, &mut out).map_err(|e| e.to_string())?;
+                    }
+                    let _ = fs::remove_file(part);
+                }
+                out.flush().map_err(|e| e.to_string())?;
+                Ok(())
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+
+            for p in &part_paths {
+                let _ = fs::remove_file(p);
+            }
+            merge_res
+        }
+    } else {
+        let single_res: Result<(), String> = async {
+            let resp = client
+                .get(&final_url)
+                .timeout(Duration::from_secs(300))
+                .send()
+                .await
+                .map_err(|e| format!("Download request failed: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Download returned HTTP {}", resp.status()));
+            }
+            let file = tokio::fs::File::create(dest_zip)
+                .await
+                .map_err(|e| format!("Temp file error: {e}"))?;
+            let mut writer = tokio::io::BufWriter::with_capacity(262_144, file);
+            let mut stream = resp.bytes_stream();
+            while let Some(chunk_res) = stream.next().await {
+                let chunk = chunk_res.map_err(|e| format!("Stream read error: {e}"))?;
+                let len = chunk.len() as u64;
+                writer
+                    .write_all(&chunk)
+                    .await
+                    .map_err(|e| format!("Disk write error: {e}"))?;
+                downloaded.fetch_add(len, Ordering::Relaxed);
+            }
+            writer
+                .flush()
+                .await
+                .map_err(|e| format!("Disk flush error: {e}"))?;
+            Ok(())
+        }
+        .await;
+
+        done_flag.store(true, Ordering::Relaxed);
+        let _ = ticker_handle.await;
+        single_res
+    };
+
+    if let Err(e) = download_result {
+        let _ = fs::remove_file(dest_zip);
+        return Err(e);
+    }
+
+    emit_progress(app, 65, "verifying", "SHA-256 & ZIP");
+    let dest_verify = dest_zip.to_path_buf();
+    let verify_res = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        if let Some(expected_hex) = expected_sha256 {
+            let mut f = File::open(&dest_verify).map_err(|e| e.to_string())?;
+            let mut hasher = Sha256::new();
+            let mut buf = vec![0u8; 262_144];
+            loop {
+                let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
+            let actual_hex = hex::encode(hasher.finalize());
+            if !actual_hex.eq_ignore_ascii_case(&expected_hex) {
+                return Err(format!(
+                    "Downloaded package checksum mismatch (expected {expected_hex}, got {actual_hex})"
+                ));
+            }
+        }
+
+        let zip_file = File::open(&dest_verify).map_err(|e| e.to_string())?;
+        let _archive =
+            zip::ZipArchive::new(zip_file).map_err(|e| format!("Invalid package ZIP: {e}"))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Err(e) = verify_res {
+        let _ = fs::remove_file(dest_zip);
+        return Err(e);
+    }
+
+    Ok(())
+}
+
 #[tauri::command]
 async fn installer_run(
     app: AppHandle,
@@ -568,126 +1112,148 @@ async fn installer_run(
         return Err("Install directory cannot be empty".to_string());
     }
 
+    let exe_path = env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+    let sfx_footer = read_sfx_footer(&exe_path);
+    let temp_zip = env::temp_dir().join(format!("fluxget-setup-{}.zip", std::process::id()));
+
+    let is_web_mode = sfx_footer.is_none();
+    if is_web_mode {
+        download_payload_multi_segment(&app, &temp_zip).await?;
+    }
+
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
-        emit_progress(&app_clone, 10, "stopping", "FluxGet.exe");
-        kill_running_fluxget();
-        std::thread::sleep(std::time::Duration::from_millis(450));
+        let res: Result<bool, String> = (|| {
+            let stop_pct = if is_web_mode { 67 } else { 10 };
+            emit_progress(&app_clone, stop_pct, "stopping", "FluxGet.exe");
+            kill_running_fluxget();
+            std::thread::sleep(std::time::Duration::from_millis(450));
 
-        let exe_path = env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
-        let (zip_start, zip_len) = read_sfx_footer(&exe_path).ok_or_else(|| {
-            "Embedded FluxGet package payload was not found inside this setup executable."
-                .to_string()
-        })?;
+            fs::create_dir_all(&target_dir)
+                .map_err(|e| format!("Failed to create target directory: {e}"))?;
 
-        fs::create_dir_all(&target_dir)
-            .map_err(|e| format!("Failed to create target directory: {e}"))?;
-
-        emit_progress(&app_clone, 20, "extracting", "FluxGet package...");
-        let temp_zip = env::temp_dir().join(format!("fluxget-setup-{}.zip", std::process::id()));
-
-        {
-            let mut src = File::open(&exe_path).map_err(|e| e.to_string())?;
-            src.seek(SeekFrom::Start(zip_start))
-                .map_err(|e| e.to_string())?;
-            let mut tmp = File::create(&temp_zip).map_err(|e| e.to_string())?;
-            let mut remaining = zip_len;
-            let mut buf = vec![0u8; 262_144];
-            while remaining > 0 {
-                let to_read = (remaining as usize).min(buf.len());
-                let n = src.read(&mut buf[..to_read]).map_err(|e| e.to_string())?;
-                if n == 0 {
-                    break;
-                }
-                tmp.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-                remaining -= n as u64;
-            }
-            tmp.flush().map_err(|e| e.to_string())?;
-        }
-
-        let extract_res: Result<(), String> = (|| {
-            let zip_file = File::open(&temp_zip).map_err(|e| e.to_string())?;
-            let mut archive =
-                zip::ZipArchive::new(zip_file).map_err(|e| format!("Invalid package ZIP: {e}"))?;
-            let total = archive.len().max(1);
-
-            for i in 0..archive.len() {
-                let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-                let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
-                    continue;
-                };
-                let out_path = target_dir.join(&rel);
-                if entry.is_dir() {
-                    fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
-                } else {
-                    if let Some(parent) = out_path.parent() {
-                        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            let uninstaller_copy_len = if let Some((zip_start, zip_len)) = sfx_footer {
+                emit_progress(&app_clone, 20, "extracting", "FluxGet package...");
+                let mut src = File::open(&exe_path).map_err(|e| e.to_string())?;
+                src.seek(SeekFrom::Start(zip_start))
+                    .map_err(|e| e.to_string())?;
+                let mut tmp = File::create(&temp_zip).map_err(|e| e.to_string())?;
+                let mut remaining = zip_len;
+                let mut buf = vec![0u8; 262_144];
+                while remaining > 0 {
+                    let to_read = (remaining as usize).min(buf.len());
+                    let n = src.read(&mut buf[..to_read]).map_err(|e| e.to_string())?;
+                    if n == 0 {
+                        break;
                     }
-                    let mut out_file = File::create(&out_path).map_err(|e| {
-                        format!("Failed writing {}: {e}", rel.display())
-                    })?;
-                    io::copy(&mut entry, &mut out_file).map_err(|e| e.to_string())?;
+                    tmp.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                    remaining -= n as u64;
                 }
+                tmp.flush().map_err(|e| e.to_string())?;
+                zip_start
+            } else {
+                emit_progress(&app_clone, 70, "extracting", "FluxGet package...");
+                fs::metadata(&exe_path).map(|m| m.len()).unwrap_or(0)
+            };
 
-                if i % 3 == 0 || i + 1 == total {
-                    let pct = 24 + ((i + 1) * 54 / total) as u32;
-                    let name_str = rel.to_string_lossy().to_string();
-                    emit_progress(&app_clone, pct, "extracting", &name_str);
+            let (base_extract, extract_span) = if is_web_mode { (70, 18) } else { (24, 54) };
+            {
+                let zip_file = File::open(&temp_zip).map_err(|e| e.to_string())?;
+                let mut archive = zip::ZipArchive::new(zip_file)
+                    .map_err(|e| format!("Invalid package ZIP: {e}"))?;
+                let total = archive.len().max(1);
+
+                for i in 0..archive.len() {
+                    let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+                    let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+                        continue;
+                    };
+                    let out_path = target_dir.join(&rel);
+                    if entry.is_dir() {
+                        fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
+                    } else {
+                        if let Some(parent) = out_path.parent() {
+                            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                        }
+                        let mut out_file = File::create(&out_path)
+                            .map_err(|e| format!("Failed writing {}: {e}", rel.display()))?;
+                        io::copy(&mut entry, &mut out_file).map_err(|e| e.to_string())?;
+                    }
+
+                    if i % 3 == 0 || i + 1 == total {
+                        let pct = base_extract + ((i + 1) * extract_span / total) as u32;
+                        let name_str = rel.to_string_lossy().to_string();
+                        emit_progress(&app_clone, pct, "extracting", &name_str);
+                    }
                 }
             }
-            Ok(())
+
+            emit_progress(
+                &app_clone,
+                if is_web_mode { 90 } else { 82 },
+                "uninstaller",
+                "FluxGet-Uninstaller.exe",
+            );
+            let uninst_dest = target_dir.join("FluxGet-Uninstaller.exe");
+            if exe_path != uninst_dest {
+                let mut src = File::open(&exe_path).map_err(|e| e.to_string())?;
+                let mut dst = File::create(&uninst_dest).map_err(|e| e.to_string())?;
+                let mut remaining = uninstaller_copy_len;
+                let mut buf = vec![0u8; 262_144];
+                while remaining > 0 {
+                    let to_read = (remaining as usize).min(buf.len());
+                    let n = src.read(&mut buf[..to_read]).map_err(|e| e.to_string())?;
+                    if n == 0 {
+                        break;
+                    }
+                    dst.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                    remaining -= n as u64;
+                }
+                dst.flush().map_err(|e| e.to_string())?;
+            }
+
+            emit_progress(
+                &app_clone,
+                if is_web_mode { 94 } else { 90 },
+                "shortcuts",
+                "FluxGet.lnk",
+            );
+            let main_exe = target_dir.join("FluxGet.exe");
+            if create_start_menu_shortcut {
+                if let Ok(appdata) = env::var("APPDATA") {
+                    let start_lnk = PathBuf::from(appdata)
+                        .join("Microsoft")
+                        .join("Windows")
+                        .join("Start Menu")
+                        .join("Programs")
+                        .join("FluxGet.lnk");
+                    let _ = create_windows_shortcut(&start_lnk, &main_exe, &target_dir);
+                }
+            }
+            if create_desktop_shortcut {
+                if let Ok(profile) = env::var("USERPROFILE") {
+                    let desktop_lnk = PathBuf::from(profile)
+                        .join("Desktop")
+                        .join("FluxGet.lnk");
+                    let _ = create_windows_shortcut(&desktop_lnk, &main_exe, &target_dir);
+                }
+            }
+
+            emit_progress(
+                &app_clone,
+                if is_web_mode { 97 } else { 96 },
+                "registry",
+                "Windows Apps & Features",
+            );
+            write_uninstall_registry(&target_dir);
+            register_native_messaging_hosts_for_install(&target_dir);
+
+            emit_progress(&app_clone, 100, "done", "");
+            Ok(true)
         })();
 
         let _ = fs::remove_file(&temp_zip);
-        extract_res?;
-
-        emit_progress(&app_clone, 82, "uninstaller", "FluxGet-Uninstaller.exe");
-        let uninst_dest = target_dir.join("FluxGet-Uninstaller.exe");
-        if exe_path != uninst_dest {
-            let mut src = File::open(&exe_path).map_err(|e| e.to_string())?;
-            let mut dst = File::create(&uninst_dest).map_err(|e| e.to_string())?;
-            let mut remaining = zip_start;
-            let mut buf = vec![0u8; 262_144];
-            while remaining > 0 {
-                let to_read = (remaining as usize).min(buf.len());
-                let n = src.read(&mut buf[..to_read]).map_err(|e| e.to_string())?;
-                if n == 0 {
-                    break;
-                }
-                dst.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-                remaining -= n as u64;
-            }
-            dst.flush().map_err(|e| e.to_string())?;
-        }
-
-        emit_progress(&app_clone, 90, "shortcuts", "FluxGet.lnk");
-        let main_exe = target_dir.join("FluxGet.exe");
-        if create_start_menu_shortcut {
-            if let Ok(appdata) = env::var("APPDATA") {
-                let start_lnk = PathBuf::from(appdata)
-                    .join("Microsoft")
-                    .join("Windows")
-                    .join("Start Menu")
-                    .join("Programs")
-                    .join("FluxGet.lnk");
-                let _ = create_windows_shortcut(&start_lnk, &main_exe, &target_dir);
-            }
-        }
-        if create_desktop_shortcut {
-            if let Ok(profile) = env::var("USERPROFILE") {
-                let desktop_lnk = PathBuf::from(profile)
-                    .join("Desktop")
-                    .join("FluxGet.lnk");
-                let _ = create_windows_shortcut(&desktop_lnk, &main_exe, &target_dir);
-            }
-        }
-
-        emit_progress(&app_clone, 96, "registry", "Windows Apps & Features");
-        write_uninstall_registry(&target_dir);
-        register_native_messaging_hosts_for_install(&target_dir);
-
-        emit_progress(&app_clone, 100, "done", "");
-        Ok(true)
+        res
     })
     .await
     .map_err(|e| e.to_string())?

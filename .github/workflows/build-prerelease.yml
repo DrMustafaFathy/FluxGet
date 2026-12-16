@@ -188,10 +188,15 @@ jobs:
           if (-not (Test-Path "src-tauri/target/release/fluxget.exe")) { throw "fluxget.exe was not produced" }
           if (-not (Test-Path "dist/index.html")) { throw "Frontend dist/ was not built" }
 
-      - name: Package Browser Extension & Build Custom Branded FluxGet Setup EXE
+      - name: Package Browser Extension, Web Installer & Offline Setup EXE
         shell: pwsh
         run: |
           $ver = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag_name }}"
+          $payloadZipName = "FluxGet-Payload-v$ver-dev-win64.zip"
+          $webSetupName = "FluxGet-WebSetup-v$ver-dev-win64.exe"
+          $fullSetupName = "FluxGet-Setup-v$ver-dev-win64.exe"
+
           Compress-Archive -Path "browser-extension/*" -DestinationPath "FluxGet-Browser-Extension.zip" -Force
 
           $sfxWork = Join-Path $env:RUNNER_TEMP "fluxget-sfx-stage"
@@ -212,8 +217,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path "src-tauri/installer/icons" | Out-Null
           Copy-Item -Path "src-tauri/icons/*" -Destination "src-tauri/installer/icons" -Recurse -Force
 
+          $env:FLUXGET_PAYLOAD_TAG = $tag
+          $env:FLUXGET_PAYLOAD_ASSET = $payloadZipName
+
           cargo clean --manifest-path "src-tauri/installer/Cargo.toml" -p fluxget-setup
           if (Test-Path "src-tauri/installer/Cargo.lock") {
+            cargo update --manifest-path "src-tauri/installer/Cargo.toml" -p fluxget-setup --offline
             cargo build --release --locked --manifest-path "src-tauri/installer/Cargo.toml"
           } else {
             Write-Warning "src-tauri/installer/Cargo.lock not found; building without --locked"
@@ -221,7 +230,13 @@ jobs:
           }
 
           $stubExe = (Resolve-Path "src-tauri/installer/target/release/fluxget-setup.exe").Path
-          $outSetup = Join-Path (Get-Location).Path "FluxGet-Setup-v$ver-dev-win64.exe"
+          $rootDir = (Get-Location).Path
+          $outWebSetup = Join-Path $rootDir $webSetupName
+          $outPayloadZip = Join-Path $rootDir $payloadZipName
+          $outSetup = Join-Path $rootDir $fullSetupName
+
+          Copy-Item -Path $stubExe -Destination $outWebSetup -Force
+          Copy-Item -Path $sfxZip -Destination $outPayloadZip -Force
 
           $zipLen = [uint64](Get-Item $sfxZip).Length
           $lenBytes = [BitConverter]::GetBytes($zipLen)
@@ -241,7 +256,7 @@ jobs:
             $outStream.Dispose()
           }
           Remove-Item -Path $sfxWork, $sfxZip -Recurse -Force -ErrorAction SilentlyContinue
-          Get-Item $outSetup
+          Get-Item $outWebSetup, $outSetup, $outPayloadZip
 
       - name: Publish Developer Pre-release (never triggers app updates)
         uses: softprops/action-gh-release@v2
@@ -255,5 +270,7 @@ jobs:
           make_latest: "false"
           fail_on_unmatched_files: true
           files: |
+            FluxGet-WebSetup-v${{ steps.meta.outputs.version }}-dev-win64.exe
             FluxGet-Setup-v${{ steps.meta.outputs.version }}-dev-win64.exe
+            FluxGet-Payload-v${{ steps.meta.outputs.version }}-dev-win64.zip
             FluxGet-Browser-Extension.zip

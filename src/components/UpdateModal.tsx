@@ -8,9 +8,11 @@ import {
   ExternalLink,
   Loader2,
   RefreshCw,
+  RotateCw,
   X,
 } from "lucide-react";
-import { Locale } from "../types/app";
+import { AppUpdateProgressPayload, Locale } from "../types/app";
+import { formatBytes, formatSpeed } from "../utils/formatters";
 import {
   APP_VERSION,
   checkForFluxGetUpdate,
@@ -20,11 +22,21 @@ import {
 } from "../utils/updater";
 import { BrandMark } from "./fluent/BrandMark";
 
+export interface StartAutoUpdateParams {
+  url: string;
+  version: string;
+  fileName?: string;
+  expectedSha256?: string;
+  isPayloadZip: boolean;
+}
+
 interface UpdateModalProps {
   locale: Locale;
   isOpen: boolean;
   onClose: () => void;
-  onDownloadUpdate: (url: string, fileName?: string, expectedSha256?: string) => void;
+  updateState: AppUpdateProgressPayload;
+  onStartAutoUpdate: (params: StartAutoUpdateParams) => void;
+  onRestartToApply: () => void;
   onStatusResolved?: (hasUpdate: boolean, latestVersion?: string) => void;
 }
 
@@ -37,8 +49,12 @@ const COPY = {
     upToDate: "تطبيق FluxGet محدّث لأحدث إصدار",
     upToDateSub: "لا توجد تحديثات جديدة متاحة في الوقت الحالي.",
     updateAvailable: "يتوفر تحديث جديد للبرنامج!",
-    updateSub: "يمكنك تنزيل ملف التثبيت الآن وسيقوم بتحديث النسخة الحالية تلقائياً مع الحفاظ على بياناتك.",
-    downloadUpdate: "تنزيل التحديث",
+    updateSub:
+      "بمجرد الموافقة سيتم تحميل التحديث وتجهيزه تلقائياً في الخلفية دون التأثير على عملك، ثم سيُطلب منك إعادة التشغيل فقط.",
+    updateNow: "تحديث تلقائي الآن",
+    updatingInBg: "جارٍ التحديث في الخلفية...",
+    readyBanner: "اكتمل تجهيز التحديث! أعد تشغيل البرنامج لتفعيل الإصدار الجديد.",
+    restartNow: "إعادة تشغيل البرنامج",
     openReleases: "صفحة الإصدارات",
     checkAgain: "فحص مرة أخرى",
     close: "إغلاق",
@@ -53,8 +69,12 @@ const COPY = {
     upToDate: "FluxGet is up to date",
     upToDateSub: "You are already running the latest available version.",
     updateAvailable: "A new update is available!",
-    updateSub: "Download the installer below — running it will automatically update your installation while keeping your settings and downloads.",
-    downloadUpdate: "Download Update",
+    updateSub:
+      "Once confirmed, FluxGet will download and stage the update silently in the background, then notify you to restart.",
+    updateNow: "Update Automatically",
+    updatingInBg: "Updating in background...",
+    readyBanner: "Update staged and ready! Restart FluxGet to finish installing.",
+    restartNow: "Restart App",
     openReleases: "Releases Page",
     checkAgain: "Check Again",
     close: "Close",
@@ -67,7 +87,9 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   locale,
   isOpen,
   onClose,
-  onDownloadUpdate,
+  updateState,
+  onStartAutoUpdate,
+  onRestartToApply,
   onStatusResolved,
 }) => {
   const t = COPY[locale];
@@ -77,6 +99,14 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const checkSeqRef = useRef(0);
   const isOpenRef = useRef(isOpen);
   isOpenRef.current = isOpen;
+
+  const isUpdateRunning =
+    updateState.stage === "downloading" ||
+    updateState.stage === "verifying" ||
+    updateState.stage === "extracting" ||
+    updateState.stage === "restarting";
+
+  const isUpdateReady = updateState.stage === "ready";
 
   const runCheck = useCallback(async () => {
     const seq = ++checkSeqRef.current;
@@ -115,6 +145,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isOpen, onClose]);
+
+  const actionUrl = result?.payloadUrl || result?.downloadUrl;
 
   return (
     <AnimatePresence>
@@ -182,6 +214,56 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 )}
               </div>
 
+              {/* Active Background Update Progress */}
+              {isUpdateRunning && (
+                <div className="p-3.5 rounded-xl border border-[var(--fl-accent)]/35 bg-[var(--fl-accent-soft)] space-y-2">
+                  <div className="flex items-center justify-between text-xs font-semibold text-[var(--fl-text)]">
+                    <span className="inline-flex items-center gap-2">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--fl-accent)]" />
+                      <span>{t.updatingInBg}</span>
+                    </span>
+                    <span className="font-mono-tabular" dir="ltr">
+                      {Math.round(updateState.pct)}%
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-[var(--fl-recessed)] overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[var(--fl-accent)] transition-[width] duration-200"
+                      style={{ width: `${Math.max(0, Math.min(100, updateState.pct))}%` }}
+                    />
+                  </div>
+                  {typeof updateState.downloadedBytes === "number" &&
+                    updateState.downloadedBytes > 0 && (
+                      <div
+                        className="flex items-center justify-between text-[11px] font-mono-tabular text-[var(--fl-sub)]"
+                        dir="ltr"
+                      >
+                        <span>
+                          {formatBytes(updateState.downloadedBytes)}
+                          {typeof updateState.totalBytes === "number" && updateState.totalBytes > 0
+                            ? ` / ${formatBytes(updateState.totalBytes)}`
+                            : ""}
+                        </span>
+                        {typeof updateState.speedBps === "number" && updateState.speedBps > 0 && (
+                          <span>{formatSpeed(updateState.speedBps)}</span>
+                        )}
+                      </div>
+                    )}
+                </div>
+              )}
+
+              {/* Ready to Restart Banner */}
+              {isUpdateReady && (
+                <div className="p-3.5 rounded-xl border border-emerald-500/40 bg-emerald-500/12 flex items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                    <p className="text-xs font-medium text-emerald-600 dark:text-emerald-300 leading-relaxed">
+                      {t.readyBanner}
+                    </p>
+                  </div>
+                </div>
+              )}
+
               {/* Check Status */}
               {checking ? (
                 <div className="py-8 flex flex-col items-center justify-center gap-2.5 text-xs text-[var(--fl-sub)]">
@@ -202,20 +284,27 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 </div>
               ) : result?.hasUpdate ? (
                 <div className="space-y-3">
-                  <div className="p-3.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 space-y-1">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-emerald-600 dark:text-emerald-300">
-                      <ArrowUpCircle className="w-4 h-4 shrink-0" />
-                      <span>
-                        {t.updateAvailable} (v{result.latestVersion})
-                      </span>
+                  {!isUpdateRunning && !isUpdateReady && (
+                    <div className="p-3.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 space-y-1">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-emerald-600 dark:text-emerald-300">
+                        <ArrowUpCircle className="w-4 h-4 shrink-0" />
+                        <span>
+                          {t.updateAvailable} (v{result.latestVersion})
+                        </span>
+                      </div>
+                      <p className="text-[11.5px] text-[var(--fl-sub)] leading-relaxed">
+                        {t.updateSub}
+                      </p>
                     </div>
-                    <p className="text-[11.5px] text-[var(--fl-sub)] leading-relaxed">{t.updateSub}</p>
-                  </div>
+                  )}
 
                   {result.releaseNotes && (
                     <div className="rounded-xl border border-[var(--fl-stroke)] bg-[var(--fl-card)]/70 p-3 space-y-1">
                       <div className="text-[11px] font-medium text-[var(--fl-sub)]">{t.notes}</div>
-                      <pre className="text-[11px] text-[var(--fl-text)] whitespace-pre-wrap max-h-32 overflow-y-auto font-sans leading-relaxed" dir="auto">
+                      <pre
+                        className="text-[11px] text-[var(--fl-text)] whitespace-pre-wrap max-h-32 overflow-y-auto font-sans leading-relaxed"
+                        dir="auto"
+                      >
                         {result.releaseNotes}
                       </pre>
                     </div>
@@ -246,7 +335,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    disabled={checking}
+                    disabled={checking || isUpdateRunning}
                     onClick={() => void runCheck()}
                     className="fl-focus inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--fl-stroke)] bg-[var(--fl-card)] hover:bg-[var(--fl-card-hover)] text-[var(--fl-text)] disabled:opacity-50 cursor-pointer transition-all duration-150 ease-out active:scale-[0.97]"
                   >
@@ -254,17 +343,33 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                     <span>{t.checkAgain}</span>
                   </button>
 
-                  {result?.hasUpdate && result.downloadUrl ? (
+                  {isUpdateReady ? (
+                    <button
+                      type="button"
+                      onClick={onRestartToApply}
+                      className="fl-focus inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer transition-all duration-150 ease-out active:scale-[0.97]"
+                    >
+                      <RotateCw className="w-3.5 h-3.5" />
+                      <span>{t.restartNow}</span>
+                    </button>
+                  ) : result?.hasUpdate && actionUrl && !isUpdateRunning ? (
                     <button
                       type="button"
                       onClick={() => {
-                        onDownloadUpdate(result.downloadUrl!, result.downloadFileName, result.sha256);
+                        const isPayload = Boolean(result.payloadUrl);
+                        onStartAutoUpdate({
+                          url: actionUrl,
+                          version: result.latestVersion,
+                          fileName: isPayload ? result.payloadFileName : result.downloadFileName,
+                          expectedSha256: isPayload ? result.payloadSha256 : result.sha256,
+                          isPayloadZip: isPayload,
+                        });
                         onClose();
                       }}
                       className="fl-focus inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-[var(--fl-accent)] hover:bg-[var(--fl-accent-hover)] text-white cursor-pointer transition-all duration-150 ease-out active:scale-[0.97]"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>{t.downloadUpdate}</span>
+                      <span>{t.updateNow}</span>
                     </button>
                   ) : (
                     <button

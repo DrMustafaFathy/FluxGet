@@ -247,3 +247,22 @@ export interface DataUsageSummary {
 }
 
 export type WorkspaceView = "downloads" | "scheduler";
+
+export type AppUpdateStage =
+  | "idle"
+  | "downloading"
+  | "verifying"
+  | "extracting"
+  | "ready"
+  | "restarting"
+  | "error";
+
+export interface AppUpdateProgressPayload {
+  stage: AppUpdateStage;
+  version: string;
+  pct: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  speedBps?: number;
+  error?: string;
+}

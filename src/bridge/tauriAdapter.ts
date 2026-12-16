@@ -1,5 +1,6 @@
 import {
   AppSettings,
+  AppUpdateProgressPayload,
   DetectedBrowserInfo,
   Locale,
   NetworkInterfaceInfo,
@@ -376,6 +377,27 @@ export async function initDesktopBridge(): Promise<void> {
     closeCurrentWindow: async () => {
       await appWindow.close();
     },
+
+    downloadAndStageUpdate: (params) =>
+      invoke<{ ok: boolean; version?: string; error?: string }>(
+        "app_download_and_stage_update",
+        {
+          url: params.url,
+          version: params.version,
+          expectedSha256: params.expectedSha256 ?? null,
+        }
+      ),
+
+    restartAndApplyUpdate: (version: string) =>
+      invoke<{ ok: boolean; error?: string }>("app_restart_and_apply_update", {
+        version,
+      }),
+
+    getStagedUpdate: () =>
+      invoke<{ version: string; ready: boolean } | null>("app_get_staged_update"),
+
+    onAppUpdateProgress: (cb) =>
+      subscribeEvent<AppUpdateProgressPayload>("app:update-progress", cb),
 
     onTorrentProgress: (cb) =>
       subscribeEvent("torrent:progress", cb),

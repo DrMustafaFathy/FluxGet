@@ -25,7 +25,8 @@ import { NetworksModal } from "./components/NetworksModal";
 import { PropertiesModal } from "./components/PropertiesModal";
 import { SchedulerView } from "./components/SchedulerView";
 import { SettingsModal } from "./components/SettingsModal";
-import { UpdateModal } from "./components/UpdateModal";
+import { UpdateModal, StartAutoUpdateParams } from "./components/UpdateModal";
+import { UpdateToast } from "./components/UpdateToast";
 import { ExtensionInstallModal } from "./components/ExtensionInstallModal";
 import {
   getInterfaceColor,
@@ -57,6 +58,7 @@ import { getBlockedAdultErrorMessage, isBlockedAdultUrl } from "./utils/adultBlo
 import { openCompletedFile } from "./utils/openCompletedFile";
 import {
   AppSettings,
+  AppUpdateProgressPayload,
   DataUsageDay,
   DetectedBrowserInfo,
   DownloadCategory,
@@ -314,6 +316,15 @@ export default function App() {
   const [networksOpen, setNetworksOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [hasUpdateAvailable, setHasUpdateAvailable] = useState(false);
+  const [appUpdateState, setAppUpdateState] = useState<AppUpdateProgressPayload>({
+    stage: "idle",
+    version: "",
+    pct: 0,
+  });
+  const [updateToastVisible, setUpdateToastVisible] = useState(false);
+  const lastUpdateParamsRef = useRef<StartAutoUpdateParams | null>(null);
+  const appUpdateStageRef = useRef<AppUpdateProgressPayload["stage"]>("idle");
+  appUpdateStageRef.current = appUpdateState.stage;
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [propertiesTaskId, setPropertiesTaskId] = useState<string | null>(null);
   const [speedHistoryMap, setSpeedHistoryMap] = useState<Record<string, number[]>>({});
@@ -649,6 +660,215 @@ export default function App() {
       window.clearInterval(periodicTimer);
     };
   }, []);
+
+  // Subscribe to native background self-updater progress and restore any staged update on startup
+  useEffect(() => {
+    let active = true;
+    const unsub = window.fluxRealm?.onAppUpdateProgress?.((payload) => {
+      if (!active || !payload) return;
+      setAppUpdateState(payload);
+      if (
+        payload.stage === "downloading" &&
+        payload.pct === 0
+      ) {
+        setUpdateToastVisible(true);
+      } else if (
+        payload.stage === "ready" ||
+        payload.stage === "error" ||
+        payload.stage === "restarting"
+      ) {
+        setUpdateToastVisible(true);
+      }
+    });
+
+    window.fluxRealm
+      ?.getStagedUpdate?.()
+      .then((staged) => {
+        if (!active || !staged?.ready || !staged.version) return;
+        setHasUpdateAvailable(true);
+        setAppUpdateState({
+          stage: "ready",
+          version: staged.version,
+          pct: 100,
+        });
+        setUpdateToastVisible(true);
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, []);
+
+  const handleStartAutoUpdate = useCallback(async (params: StartAutoUpdateParams) => {
+    if (
+      appUpdateStageRef.current === "downloading" ||
+      appUpdateStageRef.current === "verifying" ||
+      appUpdateStageRef.current === "extracting" ||
+      appUpdateStageRef.current === "restarting"
+    ) {
+      setUpdateToastVisible(true);
+      return;
+    }
+
+    lastUpdateParamsRef.current = params;
+    setAppUpdateState({
+      stage: "downloading",
+      version: params.version,
+      pct: 0,
+      downloadedBytes: 0,
+      speedBps: 0,
+    });
+    setUpdateToastVisible(true);
+
+    // Desktop Tauri runtime: download, verify SHA-256, and stage in background without adding a task or opening MiniWindow
+    if (window.fluxRealm?.downloadAndStageUpdate) {
+      try {
+        const res = await window.fluxRealm.downloadAndStageUpdate({
+          url: params.url,
+          version: params.version,
+          expectedSha256: params.expectedSha256,
+        });
+        if (!res?.ok) {
+          setAppUpdateState({
+            stage: "error",
+            version: params.version,
+            pct: 0,
+            error: res?.error || "Update download failed",
+          });
+          setUpdateToastVisible(true);
+        }
+      } catch (err) {
+        setAppUpdateState({
+          stage: "error",
+          version: params.version,
+          pct: 0,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        setUpdateToastVisible(true);
+      }
+      return;
+    }
+
+    // Web preview fallback: stream via Express proxy in memory without creating a DownloadTask or opening MiniWindow
+    try {
+      const probeRes = await fetch("/api/probe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: params.url }),
+      });
+      const probeData = (await probeRes.json()) as {
+        ok?: boolean;
+        finalUrl?: string;
+        totalBytes?: number;
+        acceptRanges?: boolean;
+        error?: string;
+      };
+      if (!probeRes.ok || !probeData.ok) {
+        throw new Error(probeData.error || `HTTP ${probeRes.status}`);
+      }
+
+      const targetUrl = probeData.finalUrl || params.url;
+      const totalBytes = Number(probeData.totalBytes || 0);
+      const startedAt = performance.now();
+
+      if (probeData.acceptRanges && totalBytes > 0) {
+        const chunkSize = 2 * 1024 * 1024;
+        let downloaded = 0;
+        while (downloaded < totalBytes) {
+          const end = Math.min(totalBytes - 1, downloaded + chunkSize - 1);
+          const chunkRes = await fetch("/api/stream-range", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url: targetUrl, start: downloaded, end }),
+          });
+          if (!chunkRes.ok) {
+            throw new Error(`HTTP ${chunkRes.status}`);
+          }
+          const buf = await chunkRes.arrayBuffer();
+          downloaded += buf.byteLength;
+          const elapsedSec = Math.max(0.1, (performance.now() - startedAt) / 1000);
+          const speedBps = Math.round(downloaded / elapsedSec);
+          const pct = Math.min(85, Math.round((downloaded * 85) / totalBytes));
+          setAppUpdateState({
+            stage: "downloading",
+            version: params.version,
+            pct,
+            downloadedBytes: downloaded,
+            totalBytes,
+            speedBps,
+          });
+        }
+      } else {
+        const fullRes = await fetch("/api/stream-full", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: targetUrl }),
+        });
+        if (!fullRes.ok) {
+          throw new Error(`HTTP ${fullRes.status}`);
+        }
+        const buf = await fullRes.arrayBuffer();
+        setAppUpdateState({
+          stage: "downloading",
+          version: params.version,
+          pct: 85,
+          downloadedBytes: buf.byteLength,
+          totalBytes: buf.byteLength,
+          speedBps: 0,
+        });
+      }
+
+      setAppUpdateState((prev) => ({ ...prev, stage: "verifying", pct: 90 }));
+      await new Promise((r) => window.setTimeout(r, 250));
+      setAppUpdateState((prev) => ({ ...prev, stage: "extracting", pct: 96 }));
+      await new Promise((r) => window.setTimeout(r, 250));
+      setAppUpdateState((prev) => ({ ...prev, stage: "ready", pct: 100 }));
+      setUpdateToastVisible(true);
+    } catch (err) {
+      setAppUpdateState({
+        stage: "error",
+        version: params.version,
+        pct: 0,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      setUpdateToastVisible(true);
+    }
+  }, []);
+
+  const handleRestartToApplyUpdate = useCallback(async () => {
+    const ver = appUpdateState.version;
+    if (!ver) return;
+    setAppUpdateState((prev) => ({ ...prev, stage: "restarting", pct: 100 }));
+    setUpdateToastVisible(true);
+
+    if (window.fluxRealm?.restartAndApplyUpdate) {
+      try {
+        const res = await window.fluxRealm.restartAndApplyUpdate(ver);
+        if (res && res.ok === false) {
+          setAppUpdateState({
+            stage: "error",
+            version: ver,
+            pct: 0,
+            error: res.error || "Failed to restart and apply update",
+          });
+        }
+      } catch (err) {
+        setAppUpdateState({
+          stage: "error",
+          version: ver,
+          pct: 0,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    window.setTimeout(() => {
+      window.location.reload();
+    }, 450);
+  }, [appUpdateState.version]);
 
   // Aggregate per-network speed history across active Multi-WAN downloads every 1s for the sidebar chart
   useEffect(() => {
@@ -3716,12 +3936,13 @@ export default function App() {
             locale={settings.language}
             isOpen={updateModalOpen}
             onClose={() => setUpdateModalOpen(false)}
+            updateState={appUpdateState}
             onStatusResolved={(hasUpd) => setHasUpdateAvailable(hasUpd)}
-            onDownloadUpdate={(url, fileName, expectedSha256) => {
-              void enqueueIncomingUrl(
-                { url, fileName, expectedSha256 },
-                { startImmediately: true }
-              );
+            onStartAutoUpdate={(params) => {
+              void handleStartAutoUpdate(params);
+            }}
+            onRestartToApply={() => {
+              void handleRestartToApplyUpdate();
             }}
           />
 
@@ -3783,6 +4004,24 @@ export default function App() {
                 });
               }
             }}
+          />
+
+          <UpdateToast
+            locale={settings.language}
+            state={appUpdateState}
+            visible={updateToastVisible}
+            onDismiss={() => setUpdateToastVisible(false)}
+            onRestart={() => void handleRestartToApplyUpdate()}
+            onRetry={
+              lastUpdateParamsRef.current
+                ? () => {
+                    if (lastUpdateParamsRef.current) {
+                      void handleStartAutoUpdate(lastUpdateParamsRef.current);
+                    }
+                  }
+                : undefined
+            }
+            onOpenModal={() => setUpdateModalOpen(true)}
           />
 
           <AnimatePresence>

@@ -13,6 +13,9 @@ export interface UpdateCheckResult {
   downloadUrl?: string;
   downloadFileName?: string;
   sha256?: string;
+  payloadUrl?: string;
+  payloadFileName?: string;
+  payloadSha256?: string;
   htmlUrl: string;
   error?: string;
 }
@@ -106,8 +109,17 @@ function buildUpdateResultFromRelease(
     assets.find((a) => /^fluxget-setup-.*\.exe$/i.test((a.name || "").trim())) ||
     assets.find((a) => /\.exe$/i.test((a.name || "").trim()));
 
+  // Prefer FluxGet-Payload-*.zip for silent in-app background staging & restart
+  const payloadAsset =
+    assets.find((a) => /^FluxGet-Payload-.*\.zip$/i.test((a.name || "").trim())) ||
+    assets.find((a) => /payload.*\.zip$/i.test((a.name || "").trim()));
+
   const safeDownloadUrl = sanitizeTrustedGitHubUrl(preferredAsset?.browser_download_url);
   const safeSha256 = safeDownloadUrl ? parseAssetSha256Digest(preferredAsset?.digest) : undefined;
+  const safePayloadUrl = sanitizeTrustedGitHubUrl(payloadAsset?.browser_download_url);
+  const safePayloadSha256 = safePayloadUrl
+    ? parseAssetSha256Digest(payloadAsset?.digest)
+    : undefined;
   const safeHtmlUrl = sanitizeTrustedGitHubUrl(data.html_url) || GITHUB_RELEASES_PAGE;
 
   return {
@@ -121,6 +133,9 @@ function buildUpdateResultFromRelease(
     downloadUrl: safeDownloadUrl,
     downloadFileName: safeDownloadUrl ? preferredAsset?.name : undefined,
     sha256: safeSha256,
+    payloadUrl: safePayloadUrl,
+    payloadFileName: safePayloadUrl ? payloadAsset?.name : undefined,
+    payloadSha256: safePayloadSha256,
     htmlUrl: safeHtmlUrl,
   };
 }

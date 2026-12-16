@@ -270,6 +270,636 @@ fn app_get_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
+// ---------- Automatic Background Self-Updater ----------
+
+static UPDATE_DOWNLOAD_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+const TRUSTED_GITHUB_UPDATE_HOSTS: &[&str] = &[
+    "github.com",
+    "objects.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
+
+fn validate_trusted_github_update_url(raw_url: &str) -> Result<url::Url, String> {
+    let parsed = url::Url::parse(raw_url.trim())
+        .map_err(|e| format!("Invalid update URL: {}", e))?;
+    if parsed.scheme() != "https" {
+        return Err("Update URL must use HTTPS".to_string());
+    }
+    let host = parsed
+        .host_str()
+        .map(|h| h.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !TRUSTED_GITHUB_UPDATE_HOSTS.iter().any(|allowed| *allowed == host) {
+        return Err(format!("Untrusted update host: {}", host));
+    }
+    Ok(parsed)
+}
+
+fn sanitize_update_version(raw: &str) -> Result<String, String> {
+    let cleaned = raw.trim().trim_start_matches(['v', 'V']);
+    if cleaned.is_empty()
+        || cleaned.len() > 48
+        || !cleaned
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+    {
+        return Err("Invalid update version string".to_string());
+    }
+    Ok(cleaned.to_string())
+}
+
+fn resolve_updates_root(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_data_dir()
+        .unwrap_or_else(|_| resolve_fluxget_config_dir())
+        .join("updates")
+}
+
+fn emit_app_update_progress(
+    app: &AppHandle,
+    stage: &str,
+    version: &str,
+    pct: u32,
+    downloaded_bytes: Option<u64>,
+    total_bytes: Option<u64>,
+    speed_bps: Option<u64>,
+    error: Option<String>,
+) {
+    let _ = app.emit(
+        "app:update-progress",
+        json!({
+            "stage": stage,
+            "version": version,
+            "pct": pct.min(100),
+            "downloadedBytes": downloaded_bytes,
+            "totalBytes": total_bytes,
+            "speedBps": speed_bps,
+            "error": error,
+        }),
+    );
+}
+
+fn cleanup_stale_staged_update(app: &AppHandle) {
+    let updates_dir = resolve_updates_root(app);
+    let meta_path = updates_dir.join("staged_meta.json");
+    if !meta_path.is_file() {
+        return;
+    }
+    let current_ver = app.package_info().version.to_string();
+    let should_clean = std::fs::read_to_string(&meta_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| {
+            v.get("version")
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim().trim_start_matches(['v', 'V']).to_string())
+        })
+        .map(|staged_ver| staged_ver == current_ver.trim_start_matches(['v', 'V']))
+        .unwrap_or(false);
+    if should_clean {
+        let _ = std::fs::remove_dir_all(&updates_dir);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn encode_ps_base64_utf16(script: &str) -> String {
+    const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TBL[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TBL[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TBL[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TBL[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn build_update_http_client(proxy_cfg: &ProxyConfig) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(20))
+        .user_agent("FluxGet-Updater/1.0");
+    if proxy_cfg.enabled && !proxy_cfg.host.trim().is_empty() && proxy_cfg.port > 0 {
+        let scheme = match proxy_cfg.proxy_type.to_ascii_uppercase().as_str() {
+            "SOCKS5" => "socks5h",
+            _ => "http",
+        };
+        let p_url = if proxy_cfg.auth_enabled && !proxy_cfg.username.is_empty() {
+            format!(
+                "{}://{}:{}@{}:{}",
+                scheme,
+                proxy_cfg.username,
+                proxy_cfg.password,
+                proxy_cfg.host.trim(),
+                proxy_cfg.port
+            )
+        } else {
+            format!("{}://{}:{}", scheme, proxy_cfg.host.trim(), proxy_cfg.port)
+        };
+        let proxy = reqwest::Proxy::all(&p_url).map_err(|e| format!("Invalid proxy: {}", e))?;
+        builder = builder.proxy(proxy);
+    }
+    builder
+        .build()
+        .map_err(|e| format!("Failed to construct HTTP client: {}", e))
+}
+
+#[tauri::command]
+async fn app_get_staged_update(app: AppHandle) -> Option<Value> {
+    let updates_dir = resolve_updates_root(&app);
+    let meta_path = updates_dir.join("staged_meta.json");
+    let staged_exe = updates_dir.join("staged").join("FluxGet.exe");
+    if !meta_path.is_file() {
+        return None;
+    }
+    #[cfg(target_os = "windows")]
+    if !staged_exe.is_file() {
+        return None;
+    }
+    let raw = std::fs::read_to_string(&meta_path).ok()?;
+    let parsed: Value = serde_json::from_str(&raw).ok()?;
+    let ver = parsed.get("version")?.as_str()?.to_string();
+    let current_ver = app.package_info().version.to_string();
+    if ver == current_ver.trim_start_matches(['v', 'V']) {
+        return None;
+    }
+    let _ = staged_exe;
+    Some(json!({
+        "version": ver,
+        "ready": true,
+    }))
+}
+
+#[tauri::command]
+async fn app_download_and_stage_update(
+    app: AppHandle,
+    state: TauriState<'_, Arc<AppState>>,
+    url: String,
+    version: String,
+    expected_sha256: Option<String>,
+) -> Result<Value, String> {
+    if UPDATE_DOWNLOAD_ACTIVE
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("An update download is already in progress".to_string());
+    }
+
+    struct ActiveGuard;
+    impl Drop for ActiveGuard {
+        fn drop(&mut self) {
+            UPDATE_DOWNLOAD_ACTIVE.store(false, Ordering::SeqCst);
+        }
+    }
+    let _guard = ActiveGuard;
+
+    let clean_version = sanitize_update_version(&version)?;
+    let initial_url = validate_trusted_github_update_url(&url)?;
+    let proxy_cfg = state
+        .proxy_config
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let client = build_update_http_client(&proxy_cfg)?;
+
+    let updates_dir = resolve_updates_root(&app);
+    let staged_dir = updates_dir.join("staged");
+    let part_zip = updates_dir.join("payload.zip.part");
+    let final_zip = updates_dir.join("payload.zip");
+    let meta_path = updates_dir.join("staged_meta.json");
+
+    let run_res: Result<Value, String> = (async {
+        std::fs::create_dir_all(&updates_dir)
+            .map_err(|e| format!("Failed creating updates dir: {}", e))?;
+        let _ = std::fs::remove_file(&part_zip);
+        let _ = std::fs::remove_file(&final_zip);
+        let _ = std::fs::remove_file(&meta_path);
+        let _ = std::fs::remove_dir_all(&staged_dir);
+
+        emit_app_update_progress(&app, "downloading", &clean_version, 0, Some(0), None, Some(0), None);
+
+        // Follow redirects safely, verifying each hop host against trusted GitHub hosts
+        let mut current_url = initial_url;
+        let mut response_opt = None;
+        for _ in 0..8 {
+            let resp = client
+                .get(current_url.clone())
+                .timeout(Duration::from_secs(300))
+                .send()
+                .await
+                .map_err(|e| format!("Update download request failed: {}", e))?;
+            if matches!(resp.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+                let loc = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| "Redirect missing Location header".to_string())?;
+                let next_url = current_url
+                    .join(loc)
+                    .map_err(|e| format!("Invalid redirect URL: {}", e))?;
+                current_url = validate_trusted_github_update_url(next_url.as_str())?;
+                continue;
+            }
+            response_opt = Some(resp);
+            break;
+        }
+
+        let resp = response_opt.ok_or_else(|| "Too many redirects downloading update".to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("Update server returned HTTP {}", resp.status()));
+        }
+
+        let total_bytes = resp.content_length();
+        let mut out_file = tokio::fs::File::create(&part_zip)
+            .await
+            .map_err(|e| format!("Failed creating temp update file: {}", e))?;
+
+        use futures_util::StreamExt;
+        use tokio::io::AsyncWriteExt;
+
+        let mut stream = resp.bytes_stream();
+        let mut downloaded: u64 = 0;
+        let started_at = std::time::Instant::now();
+        let mut last_emit = std::time::Instant::now();
+
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = chunk_res.map_err(|e| format!("Stream read error: {}", e))?;
+            out_file
+                .write_all(&chunk)
+                .await
+                .map_err(|e| format!("Disk write error: {}", e))?;
+            downloaded += chunk.len() as u64;
+
+            if last_emit.elapsed() >= Duration::from_millis(120) {
+                let elapsed_secs = started_at.elapsed().as_secs_f64().max(0.1);
+                let speed = (downloaded as f64 / elapsed_secs) as u64;
+                let pct = match total_bytes {
+                    Some(total) if total > 0 => ((downloaded * 85) / total).min(85) as u32,
+                    _ => 0,
+                };
+                emit_app_update_progress(
+                    &app,
+                    "downloading",
+                    &clean_version,
+                    pct,
+                    Some(downloaded),
+                    total_bytes,
+                    Some(speed),
+                    None,
+                );
+                last_emit = std::time::Instant::now();
+            }
+        }
+        out_file
+            .flush()
+            .await
+            .map_err(|e| format!("Disk flush error: {}", e))?;
+        drop(out_file);
+
+        let elapsed_secs = started_at.elapsed().as_secs_f64().max(0.1);
+        let final_speed = (downloaded as f64 / elapsed_secs) as u64;
+        emit_app_update_progress(
+            &app,
+            "downloading",
+            &clean_version,
+            85,
+            Some(downloaded),
+            total_bytes.or(Some(downloaded)),
+            Some(final_speed),
+            None,
+        );
+
+        tokio::fs::rename(&part_zip, &final_zip)
+            .await
+            .map_err(|e| format!("Failed finalizing downloaded package: {}", e))?;
+
+        emit_app_update_progress(
+            &app,
+            "verifying",
+            &clean_version,
+            87,
+            Some(downloaded),
+            total_bytes.or(Some(downloaded)),
+            Some(0),
+            None,
+        );
+
+        let app_for_extract = app.clone();
+        let ver_for_extract = clean_version.clone();
+        let zip_path_blocking = final_zip.clone();
+        let staged_dir_blocking = staged_dir.clone();
+        let meta_path_blocking = meta_path.clone();
+        let expected_sha = expected_sha256
+            .as_deref()
+            .map(|s| s.trim().trim_start_matches("sha256:").to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+
+        tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+            use sha2::Digest;
+            use std::io::Read;
+
+            if let Some(expected_hex) = expected_sha {
+                let mut f = std::fs::File::open(&zip_path_blocking)
+                    .map_err(|e| format!("Failed opening update zip: {}", e))?;
+                let mut hasher = sha2::Sha256::new();
+                let mut buf = vec![0u8; 262_144];
+                loop {
+                    let n = f
+                        .read(&mut buf)
+                        .map_err(|e| format!("Failed reading update zip: {}", e))?;
+                    if n == 0 {
+                        break;
+                    }
+                    hasher.update(&buf[..n]);
+                }
+                let actual_hex = hex::encode(hasher.finalize());
+                if !actual_hex.eq_ignore_ascii_case(&expected_hex) {
+                    return Err(format!(
+                        "SHA-256 verification failed (expected {}, got {})",
+                        expected_hex, actual_hex
+                    ));
+                }
+            }
+
+            emit_app_update_progress(
+                &app_for_extract,
+                "extracting",
+                &ver_for_extract,
+                90,
+                Some(downloaded),
+                total_bytes.or(Some(downloaded)),
+                Some(0),
+                None,
+            );
+
+            std::fs::create_dir_all(&staged_dir_blocking)
+                .map_err(|e| format!("Failed creating staging dir: {}", e))?;
+
+            let zip_file = std::fs::File::open(&zip_path_blocking)
+                .map_err(|e| format!("Failed opening update archive: {}", e))?;
+            let mut archive = zip::ZipArchive::new(zip_file)
+                .map_err(|e| format!("Invalid update ZIP archive: {}", e))?;
+            let total_entries = archive.len().max(1);
+
+            for i in 0..archive.len() {
+                let mut entry = archive
+                    .by_index(i)
+                    .map_err(|e| format!("Failed reading ZIP entry: {}", e))?;
+                let Some(rel_path) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+                    continue;
+                };
+                let dest_path = staged_dir_blocking.join(&rel_path);
+                if entry.is_dir() {
+                    std::fs::create_dir_all(&dest_path)
+                        .map_err(|e| format!("Failed creating staged dir: {}", e))?;
+                } else {
+                    if let Some(parent) = dest_path.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| format!("Failed creating staged parent dir: {}", e))?;
+                    }
+                    let mut out = std::fs::File::create(&dest_path)
+                        .map_err(|e| format!("Failed extracting {}: {}", rel_path.display(), e))?;
+                    std::io::copy(&mut entry, &mut out)
+                        .map_err(|e| format!("Failed copying {}: {}", rel_path.display(), e))?;
+                }
+                if i % 4 == 0 || i + 1 == total_entries {
+                    let pct = 90 + (((i + 1) * 9) / total_entries) as u32;
+                    emit_app_update_progress(
+                        &app_for_extract,
+                        "extracting",
+                        &ver_for_extract,
+                        pct.min(99),
+                        Some(downloaded),
+                        total_bytes.or(Some(downloaded)),
+                        Some(0),
+                        None,
+                    );
+                }
+            }
+
+            #[cfg(target_os = "windows")]
+            if !staged_dir_blocking.join("FluxGet.exe").is_file() {
+                return Err("Update archive is missing FluxGet.exe".to_string());
+            }
+
+            let meta_json = json!({
+                "version": ver_for_extract,
+                "stagedAt": std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0),
+            });
+            std::fs::write(&meta_path_blocking, serde_json::to_string_pretty(&meta_json).unwrap_or_default())
+                .map_err(|e| format!("Failed writing update metadata: {}", e))?;
+
+            let _ = std::fs::remove_file(&zip_path_blocking);
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("Staging task panicked: {}", e))??;
+
+        emit_app_update_progress(
+            &app,
+            "ready",
+            &clean_version,
+            100,
+            Some(downloaded),
+            total_bytes.or(Some(downloaded)),
+            Some(0),
+            None,
+        );
+
+        let _ = app
+            .notification()
+            .builder()
+            .title("FluxGet Update Ready")
+            .body(format!(
+                "FluxGet v{} is ready. Click Restart in FluxGet to apply the update.",
+                clean_version
+            ))
+            .show();
+
+        Ok(json!({ "ok": true, "version": clean_version }))
+    })
+    .await;
+
+    if let Err(ref err_msg) = run_res {
+        let _ = std::fs::remove_file(&part_zip);
+        let _ = std::fs::remove_file(&final_zip);
+        emit_app_update_progress(
+            &app,
+            "error",
+            &clean_version,
+            0,
+            None,
+            None,
+            None,
+            Some(err_msg.clone()),
+        );
+    }
+
+    run_res
+}
+
+#[tauri::command]
+fn app_restart_and_apply_update(
+    app: AppHandle,
+    state: TauriState<'_, Arc<AppState>>,
+    version: String,
+) -> Result<Value, String> {
+    let clean_version = sanitize_update_version(&version)?;
+    let updates_dir = resolve_updates_root(&app);
+    let staged_dir = updates_dir.join("staged");
+    let meta_path = updates_dir.join("staged_meta.json");
+
+    if !meta_path.is_file() {
+        return Err("No staged update metadata found".to_string());
+    }
+    let meta_raw = std::fs::read_to_string(&meta_path)
+        .map_err(|e| format!("Failed reading staged update metadata: {}", e))?;
+    let meta_val: Value = serde_json::from_str(&meta_raw)
+        .map_err(|e| format!("Invalid staged update metadata: {}", e))?;
+    let staged_ver = meta_val
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if staged_ver != clean_version {
+        return Err("Staged update version mismatch".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+
+        let staged_exe = staged_dir.join("FluxGet.exe");
+        if !staged_exe.is_file() {
+            return Err("Staged FluxGet.exe not found".to_string());
+        }
+
+        let current_exe = std::env::current_exe()
+            .map_err(|e| format!("Failed resolving current executable path: {}", e))?;
+        let install_dir = current_exe
+            .parent()
+            .ok_or_else(|| "Invalid installation directory".to_string())?
+            .to_path_buf();
+
+        let needs_elevation = {
+            let probe = install_dir.join(format!(".fluxget-upd-{}", std::process::id()));
+            match std::fs::File::create(&probe) {
+                Ok(_) => {
+                    let _ = std::fs::remove_file(&probe);
+                    false
+                }
+                Err(_) => true,
+            }
+        };
+
+        let staged_ps = staged_dir
+            .to_string_lossy()
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&staged_dir.to_string_lossy())
+            .replace('\'', "''");
+        let install_ps = install_dir
+            .to_string_lossy()
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&install_dir.to_string_lossy())
+            .replace('\'', "''");
+        let updates_ps = updates_dir
+            .to_string_lossy()
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&updates_dir.to_string_lossy())
+            .replace('\'', "''");
+        let ver_ps = clean_version.replace('\'', "''");
+        let current_pid = std::process::id();
+
+        let ps_script = format!(
+            r#"
+$ErrorActionPreference = 'Stop'
+try {{ Wait-Process -Id {pid} -Timeout 20 -ErrorAction SilentlyContinue }} catch {{}}
+Start-Sleep -Milliseconds 400
+$staged = '{staged}'
+$dest = '{dest}'
+$updates = '{updates}'
+$ver = '{ver}'
+$copied = $false
+for ($i = 0; $i -lt 15; $i++) {{
+  try {{
+    Copy-Item -Path (Join-Path $staged '*') -Destination $dest -Recurse -Force -ErrorAction Stop
+    $copied = $true
+    break
+  }} catch {{
+    Start-Sleep -Milliseconds 350
+  }}
+}}
+if ($copied) {{
+  foreach ($rk in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\FluxGet', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\FluxGet')) {{
+    if (Test-Path $rk) {{
+      try {{ Set-ItemProperty -Path $rk -Name 'DisplayVersion' -Value $ver -ErrorAction SilentlyContinue }} catch {{}}
+    }}
+  }}
+  try {{ Remove-Item -LiteralPath $updates -Recurse -Force -ErrorAction SilentlyContinue }} catch {{}}
+}}
+$exe = Join-Path $dest 'FluxGet.exe'
+if (Test-Path $exe) {{
+  Start-Process -FilePath $exe -WorkingDirectory $dest
+}}
+"#,
+            pid = current_pid,
+            staged = staged_ps,
+            dest = install_ps,
+            updates = updates_ps,
+            ver = ver_ps,
+        );
+
+        let encoded = encode_ps_base64_utf16(&ps_script);
+        if needs_elevation {
+            let launcher = format!(
+                "Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList @('-NoProfile','-WindowStyle','Hidden','-EncodedCommand','{}')",
+                encoded
+            );
+            let launcher_enc = encode_ps_base64_utf16(&launcher);
+            std::process::Command::new("powershell.exe")
+                .creation_flags(0x0800_0000)
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", &launcher_enc])
+                .spawn()
+                .map_err(|e| format!("Failed starting elevated updater: {}", e))?;
+        } else {
+            std::process::Command::new("powershell.exe")
+                .creation_flags(0x0800_0000)
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", &encoded])
+                .spawn()
+                .map_err(|e| format!("Failed starting update swapper: {}", e))?;
+        }
+
+        state.is_quitting.store(true, Ordering::Relaxed);
+        state.shutdown_all_processes();
+        state.flush_store_sync();
+        app.exit(0);
+        Ok(json!({ "ok": true }))
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (staged_dir, state);
+        app.restart();
+    }
+}
+
 #[tauri::command]
 fn app_present_window(app: AppHandle) -> bool {
     present_main_window(&app);
@@ -4780,6 +5410,7 @@ pub fn run() {
                 }
             }
             app_state.init_session_token();
+            cleanup_stale_staged_update(app.handle());
 
             register_fluxget_protocol_keys(false, false);
             ensure_autostart_startup_arg();
@@ -4920,6 +5551,9 @@ pub fn run() {
             bridge_sync_state,
             app_get_default_paths,
             app_get_version,
+            app_get_staged_update,
+            app_download_and_stage_update,
+            app_restart_and_apply_update,
             app_present_window,
             app_was_started_in_background,
             app_quit,

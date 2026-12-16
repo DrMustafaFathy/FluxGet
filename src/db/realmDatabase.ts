@@ -1,5 +1,6 @@
 import {
   AppSettings,
+  AppUpdateProgressPayload,
   DataUsageDay,
   DataUsageNetworkEntry,
   DataUsageNetworkType,
@@ -466,6 +467,14 @@ declare global {
       onMiniWindowSnapshot?: (cb: (snapshot: MiniWindowSnapshot) => void) => () => void;
       onMiniWindowAction?: (cb: (action: MiniWindowAction) => void) => () => void;
       closeCurrentWindow?: () => Promise<void>;
+      downloadAndStageUpdate?: (params: {
+        url: string;
+        version: string;
+        expectedSha256?: string;
+      }) => Promise<{ ok: boolean; version?: string; error?: string }>;
+      restartAndApplyUpdate?: (version: string) => Promise<{ ok: boolean; error?: string }>;
+      getStagedUpdate?: () => Promise<{ version: string; ready: boolean } | null>;
+      onAppUpdateProgress?: (cb: (payload: AppUpdateProgressPayload) => void) => () => void;
       isTauri?: boolean;
       minimizeWindow?: () => Promise<void>;
       toggleMaximizeWindow?: () => Promise<boolean>;

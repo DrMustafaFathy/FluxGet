@@ -1342,13 +1342,17 @@ async fn app_launch_extension_setup(
     app: AppHandle,
     browser_id: String,
     open_folder: Option<bool>,
+    show_helper: Option<bool>,
 ) -> Result<Value, String> {
+    let want_helper = show_helper.unwrap_or(true);
     let ext_dir = clean_extension_dir_string(&app);
-    if ext_dir.is_empty() || !Path::new(&ext_dir).exists() {
+    if want_helper && (ext_dir.is_empty() || !Path::new(&ext_dir).exists()) {
         return Err("Extension folder not found".to_string());
     }
 
-    let _ = arboard::Clipboard::new().and_then(|mut cb| cb.set_text(ext_dir.clone()));
+    if want_helper {
+        let _ = arboard::Clipboard::new().and_then(|mut cb| cb.set_text(ext_dir.clone()));
+    }
 
     let browsers = detect_installed_browsers_internal();
     let target_opt = browsers
@@ -1363,7 +1367,9 @@ async fn app_launch_extension_setup(
             .spawn();
         (b.id, b.name, b.extensions_url, Some(b.executable_path))
     } else {
-        let _ = open_path_os(&ext_dir);
+        if want_helper && !ext_dir.is_empty() {
+            let _ = open_path_os(&ext_dir);
+        }
         (
             "manual".to_string(),
             "Browser".to_string(),
@@ -1372,7 +1378,7 @@ async fn app_launch_extension_setup(
         )
     };
 
-    if open_folder.unwrap_or(false) {
+    if open_folder.unwrap_or(false) && !ext_dir.is_empty() {
         let _ = open_path_os(&ext_dir);
     }
 
@@ -1388,7 +1394,9 @@ async fn app_launch_extension_setup(
 
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(260)).await;
-        let _ = open_or_update_ext_helper_window(&app_clone, &helper_browser);
+        if want_helper {
+            let _ = open_or_update_ext_helper_window(&app_clone, &helper_browser);
+        }
 
         // Chromium browsers strip chrome:// / edge:// / brave:// URLs passed via external CLI
         // and open a New Tab instead. If the target browser became active on a non-extensions tab,
@@ -1419,8 +1427,10 @@ async fn app_launch_extension_setup(
                                 win32::send_enter();
                             }
                         }
-                        let _ = arboard::Clipboard::new()
-                            .and_then(|mut cb| cb.set_text(nav_ext_dir.clone()));
+                        if want_helper {
+                            let _ = arboard::Clipboard::new()
+                                .and_then(|mut cb| cb.set_text(nav_ext_dir.clone()));
+                        }
                     }
                 }
             }

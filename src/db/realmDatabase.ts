@@ -125,6 +125,7 @@ export const REALM_SCHEMAS: RealmSchemaDefinition[] = [
       videoOverlayShape: "string?",
       videoOverlayDefaultMigrated: "bool?",
       extensionOnboardingDone: "bool?",
+      lastKnownAppVersion: "string?",
     },
   },
   {
@@ -224,6 +225,7 @@ declare global {
       launchExtensionSetup?: (params: {
         browserId: string;
         openFolder?: boolean;
+        showHelper?: boolean;
       }) => Promise<{ ok: boolean; copiedPath?: string; browserName?: string; extensionsUrl?: string; error?: string }>;
       closeExtensionHelper?: () => Promise<boolean>;
       notifyNative?: (payload: { title?: string; body?: string }) => Promise<boolean>;
@@ -753,6 +755,8 @@ class RealmLocalDatabase {
           // ignore
         }
       }
+      const runningAppVer =
+        (await window.fluxRealm.getAppVersion?.().catch(() => null)) || undefined;
       const existingSettings = await window.fluxRealm.queryAll<AppSettings>("AppSettings");
       if (existingSettings.length === 0) {
         if (window.fluxRealm.setAutostart) {
@@ -763,6 +767,7 @@ class RealmLocalDatabase {
           language: defaultLanguage,
           downloadDir: defaultDownloadDir,
           tempDir: defaultTempDir,
+          ...(runningAppVer ? { lastKnownAppVersion: runningAppVer } : {}),
         });
       } else {
         const cur = existingSettings[0];
@@ -944,6 +949,14 @@ class RealmLocalDatabase {
         const osPaths = await window.fluxRealm.getDefaultPaths();
         if (osPaths?.downloadDir) nextSettings.downloadDir = osPaths.downloadDir;
         if (osPaths?.tempDir) nextSettings.tempDir = osPaths.tempDir;
+      } catch {
+        // ignore
+      }
+    }
+    if (this.runtimeMode === "flux-realm" && window.fluxRealm?.getAppVersion) {
+      try {
+        const ver = await window.fluxRealm.getAppVersion();
+        if (ver) nextSettings.lastKnownAppVersion = ver;
       } catch {
         // ignore
       }

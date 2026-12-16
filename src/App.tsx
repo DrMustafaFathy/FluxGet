@@ -27,6 +27,10 @@ import { SchedulerView } from "./components/SchedulerView";
 import { SettingsModal } from "./components/SettingsModal";
 import { UpdateModal, StartAutoUpdateParams } from "./components/UpdateModal";
 import { UpdateToast } from "./components/UpdateToast";
+import {
+  PostUpdateExtensionNotice,
+  PostUpdateExtensionToast,
+} from "./components/PostUpdateExtensionToast";
 import { ExtensionInstallModal } from "./components/ExtensionInstallModal";
 import {
   getInterfaceColor,
@@ -82,7 +86,7 @@ import {
   parseMagnetUri,
   sanitizeTorrentFolderName,
 } from "./utils/torrentParser";
-import { checkForFluxGetUpdate } from "./utils/updater";
+import { checkForFluxGetUpdate, getRunningAppVersion } from "./utils/updater";
 
 function parseHhMmToMinutes(hhmm: string): number | null {
   const m = /^(\d{1,2}):(\d{2})$/.exec((hhmm || "").trim());
@@ -347,11 +351,14 @@ export default function App() {
   const [bridgePort, setBridgePort] = useState(45820);
   const [interceptionPaused, setInterceptionPaused] = useState(false);
 
-  // First-run Browser Extension Onboarding Modal state
+  // First-run Browser Extension Onboarding Modal & Post-update Extension Reload Notice state
   const [extensionInstallModalOpen, setExtensionInstallModalOpen] = useState(false);
   const [detectedBrowsers, setDetectedBrowsers] = useState<DetectedBrowserInfo[]>([]);
   const [detectedExtensionDir, setDetectedExtensionDir] = useState("");
   const extensionOnboardingCheckedRef = useRef(false);
+  const [postUpdateExtensionNotice, setPostUpdateExtensionNotice] =
+    useState<PostUpdateExtensionNotice | null>(null);
+  const versionUpgradeCheckedRef = useRef(false);
 
   // Frameless window state (Tauri v2 or browser fullscreen)
   const [isMaximized, setIsMaximized] = useState(false);
@@ -2010,6 +2017,78 @@ export default function App() {
     };
 
     void initCheck();
+
+    return () => {
+      cancelled = true;
+      if (delayTimer !== null) window.clearTimeout(delayTimer);
+      unsubPresented?.();
+    };
+  }, [loaded]);
+
+  // Post-update notice: remind users who have the browser extension installed to reload it or restart their browser
+  useEffect(() => {
+    if (!loaded || !window.fluxRealm?.isElectron) return;
+    if (versionUpgradeCheckedRef.current) return;
+
+    let cancelled = false;
+    let delayTimer: number | null = null;
+    let unsubPresented: (() => void) | undefined;
+
+    const triggerUpgradeCheck = () => {
+      if (cancelled || versionUpgradeCheckedRef.current) return;
+      versionUpgradeCheckedRef.current = true;
+      delayTimer = window.setTimeout(async () => {
+        if (cancelled) return;
+        const rawRunning = await getRunningAppVersion().catch(() => "");
+        if (cancelled || !rawRunning) return;
+        const cleanRunning = rawRunning.trim().replace(/^v/i, "");
+        const cleanPrev = (settingsRef.current.lastKnownAppVersion || "")
+          .trim()
+          .replace(/^v/i, "");
+        if (!cleanRunning || cleanPrev === cleanRunning) return;
+
+        const nextSettings = {
+          ...settingsRef.current,
+          lastKnownAppVersion: cleanRunning,
+        };
+        setSettings(nextSettings);
+        void realmDb.upsert("AppSettings", nextSettings).catch(() => {});
+
+        const [bridgeSt, browserInfo] = await Promise.all([
+          window.fluxRealm?.getBridgeStatus?.().catch(() => null),
+          window.fluxRealm?.detectBrowsers?.().catch(() => null),
+        ]);
+        if (cancelled) return;
+
+        const browsers = Array.isArray(browserInfo?.browsers) ? browserInfo.browsers : [];
+        const installedBrowsers = browsers.filter((b) => b.extensionInstalled);
+        const hasExt =
+          installedBrowsers.length > 0 ||
+          Boolean(bridgeSt?.extensionConnected || bridgeSt?.extensionEverConnected) ||
+          Boolean(nextSettings.extensionOnboardingDone);
+
+        if (hasExt) {
+          setPostUpdateExtensionNotice({
+            version: cleanRunning,
+            browsers: installedBrowsers,
+          });
+        }
+      }, 950);
+    };
+
+    const initUpgradeCheck = async () => {
+      const startedBg = await window.fluxRealm?.wasStartedInBackground?.().catch(() => false);
+      if (cancelled) return;
+      if (!startedBg) {
+        triggerUpgradeCheck();
+      } else if (window.fluxRealm?.onWindowPresented) {
+        unsubPresented = window.fluxRealm.onWindowPresented(() => {
+          triggerUpgradeCheck();
+        });
+      }
+    };
+
+    void initUpgradeCheck();
 
     return () => {
       cancelled = true;
@@ -4022,6 +4101,26 @@ export default function App() {
                 : undefined
             }
             onOpenModal={() => setUpdateModalOpen(true)}
+          />
+
+          <PostUpdateExtensionToast
+            locale={settings.language}
+            notice={postUpdateExtensionNotice}
+            offsetAboveUpdateToast={updateToastVisible && appUpdateState.stage !== "idle"}
+            onDismiss={() => setPostUpdateExtensionNotice(null)}
+            onOpenExtensionsPage={(browserId) => {
+              void window.fluxRealm
+                ?.launchExtensionSetup?.({
+                  browserId,
+                  openFolder: false,
+                  showHelper: false,
+                })
+                .catch(() => {});
+            }}
+            onOpenBrowserSettings={() => {
+              setPostUpdateExtensionNotice(null);
+              setOptionsOpen(true);
+            }}
           />
 
           <AnimatePresence>

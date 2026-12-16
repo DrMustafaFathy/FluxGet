@@ -188,6 +188,7 @@ export interface AppSettings {
   videoOverlayShape?: VideoOverlayShape;
   videoOverlayDefaultMigrated?: boolean;
   extensionOnboardingDone?: boolean;
+  lastKnownAppVersion?: string;
 }
 
 export interface DetectedBrowserInfo {

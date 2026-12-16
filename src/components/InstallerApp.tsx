@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   CheckCircle2,
   FolderOpen,
   HardDriveDownload,
@@ -45,25 +46,51 @@ interface InstallerProgressEvent {
 const isTauriEnv = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+function compareVersions(aRaw?: string | null, bRaw?: string | null): number {
+  const clean = (s?: string | null) =>
+    (s || "")
+      .trim()
+      .replace(/^v/i, "")
+      .split("-")[0]
+      .split(".")
+      .map((n) => parseInt(n.replace(/[^\d]/g, ""), 10) || 0);
+  const a = clean(aRaw);
+  const b = clean(bRaw);
+  const len = Math.max(a.length, b.length, 3);
+  for (let i = 0; i < len; i++) {
+    const diff = (a[i] || 0) - (b[i] || 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  const aPre = (aRaw || "").includes("-");
+  const bPre = (bRaw || "").includes("-");
+  if (aPre !== bPre) return aPre ? -1 : 1;
+  return 0;
+}
+
 const COPY = {
   ar: {
     brandTitle: "مُثبّت FluxGet الذكي",
     installBadge: "تثبيت جديد",
     updateBadge: "تحديث متاح",
     upToDateBadge: "محدّث",
+    downgradeBadge: "رجوع لإصدار أقدم",
     uninstallBadge: "إزالة البرنامج",
     installTitle: "تثبيت FluxGet على جهازك",
     updateTitle: "تحديث FluxGet مع الحفاظ على بياناتك",
+    downgradeTitle: "تحذير: تثبيت إصدار أقدم (Downgrade)",
     uninstallTitle: "إلغاء تثبيت FluxGet",
     installSubtitle:
       "مدير التنزيلات فائق السرعة مع دمج الواجهات، محرك yt-dlp و FFmpeg و aria2c.",
     updateSubtitle:
       "تم اكتشاف نسخة مثبتة مسبقاً. سيتم تحديث ملفات البرنامج مع الاحتفاظ بسجل التحميلات والإعدادات.",
+    downgradeSubtitle:
+      "الحزمة الحالية أقدم من النسخة المثبتة على جهازك. سيتم استبدال الملفات بإصدار أقدم.",
     uninstallSubtitle:
       "سيتم حذف ملفات البرنامج والاختصارات من جهازك. ملفاتك المحمّلة ستبقى محفوظة بأمان.",
     versionLabel: "الإصدار",
     installedLabel: "المثبت حالياً",
     targetLabel: "الأحدث",
+    downgradeTargetLabel: "الإصدار الأقدم",
     checkingLatestShort: "جلب أحدث إصدار...",
     upToDateShort: "أحدث إصدار",
     installDirLabel: "مجلد التثبيت",
@@ -72,6 +99,8 @@ const COPY = {
     startMenuShortcut: "اختصار قائمة ابدأ",
     appLanguageLabel: "لغة البرنامج عند أول تشغيل",
     preserveNote: "سيتم الحفاظ على تنزيلاتك وإعداداتك تلقائياً.",
+    downgradeNote:
+      "تحذير: الرجوع لإصدار أقدم قد يفقدك ميزات جديدة أو يسبب عدم توافق لبعض الإعدادات.",
     runningNotice: "سيتم إغلاق FluxGet المفتوح تلقائياً قبل التحديث.",
     webInstallerBadge: "مثبّت ويب",
     evergreenBadge: "تلقائي لأحدث إصدار",
@@ -79,6 +108,7 @@ const COPY = {
     startInstall: "بدء التثبيت",
     startUpdate: "تحديث الآن",
     startReinstall: "إعادة التثبيت",
+    startDowngrade: "متابعة التخفيض على أي حال",
     startUninstall: "تأكيد الإزالة",
     cancel: "إلغاء",
     installingTitle: "جارٍ تثبيت FluxGet...",
@@ -114,19 +144,24 @@ const COPY = {
     installBadge: "Fresh Install",
     updateBadge: "Update Ready",
     upToDateBadge: "Up to Date",
+    downgradeBadge: "Downgrade",
     uninstallBadge: "Uninstall",
     installTitle: "Install FluxGet on your PC",
     updateTitle: "Update FluxGet & Keep Your Data",
+    downgradeTitle: "Downgrade Warning: Older Version",
     uninstallTitle: "Uninstall FluxGet",
     installSubtitle:
       "High-speed multi-segment download manager with Multi-WAN, yt-dlp, FFmpeg & aria2c.",
     updateSubtitle:
       "An existing installation was found. Program binaries will update while preserving your history and settings.",
+    downgradeSubtitle:
+      "This installer is older than your installed version. Continuing will replace FluxGet with an older build.",
     uninstallSubtitle:
       "FluxGet binaries and shortcuts will be removed. Your downloaded files remain untouched.",
     versionLabel: "Latest",
     installedLabel: "Installed",
     targetLabel: "Latest",
+    downgradeTargetLabel: "Downgrade to",
     checkingLatestShort: "Checking latest...",
     upToDateShort: "Latest installed",
     installDirLabel: "Install Location",
@@ -135,6 +170,8 @@ const COPY = {
     startMenuShortcut: "Start Menu shortcut",
     appLanguageLabel: "First-launch app language",
     preserveNote: "Your downloads, history, and settings are preserved safely.",
+    downgradeNote:
+      "Warning: Downgrading removes newer features and may affect settings compatibility.",
     runningNotice: "Running FluxGet will close automatically before updating.",
     webInstallerBadge: "Web Installer",
     evergreenBadge: "Auto Latest",
@@ -143,6 +180,7 @@ const COPY = {
     startInstall: "Install FluxGet",
     startUpdate: "Update Now",
     startReinstall: "Reinstall Latest",
+    startDowngrade: "Downgrade Anyway",
     startUninstall: "Uninstall FluxGet",
     cancel: "Cancel",
     installingTitle: "Installing FluxGet...",
@@ -429,15 +467,20 @@ export const InstallerApp: React.FC = () => {
   const isUpdate = inspect.mode === "update";
   const isUninstall = inspect.mode === "uninstall";
   const isWebInstaller = !inspect.hasPayload && !isUninstall;
-  const normVer = (v?: string | null) => (v || "").trim().replace(/^v/i, "");
+  const verResolved = !inspect.isEvergreen || latestResolved || !checkingLatest;
+  const verCmp =
+    isUpdate && inspect.existingVersion && verResolved
+      ? compareVersions(inspect.newVersion, inspect.existingVersion)
+      : 0;
   const isAlreadyLatest =
-    isUpdate &&
-    !!inspect.existingVersion &&
-    normVer(inspect.existingVersion) === normVer(inspect.newVersion) &&
-    (!inspect.isEvergreen || latestResolved || !checkingLatest);
+    isUpdate && !!inspect.existingVersion && verResolved && verCmp === 0;
+  const isDowngrade =
+    isUpdate && !!inspect.existingVersion && verResolved && verCmp < 0;
 
   const badgeText = isUninstall
     ? t.uninstallBadge
+    : isDowngrade
+    ? t.downgradeBadge
     : isAlreadyLatest
     ? t.upToDateBadge
     : isUpdate
@@ -446,6 +489,8 @@ export const InstallerApp: React.FC = () => {
 
   const badgeTone = isUninstall
     ? "bg-[#F43F5E]/15 text-[#F43F5E] border-[#F43F5E]/25"
+    : isDowngrade
+    ? "bg-amber-500/15 text-amber-500 border-amber-500/30"
     : isUpdate
     ? "bg-[#10B981]/15 text-[#10B981] border-[#10B981]/25"
     : "bg-[var(--fl-accent-soft)] text-[var(--fl-accent)] border-[var(--fl-accent)]/25";
@@ -540,9 +585,17 @@ export const InstallerApp: React.FC = () => {
             <div className="space-y-3">
               {/* Hero Banner */}
               <div className="flex items-start gap-3.5 p-3.5 rounded-xl fl-glass-card">
-                <div className="w-11 h-11 rounded-xl bg-[var(--fl-accent-soft)] flex items-center justify-center shrink-0">
+                <div
+                  className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
+                    isDowngrade
+                      ? "bg-amber-500/15"
+                      : "bg-[var(--fl-accent-soft)]"
+                  }`}
+                >
                   {isUninstall ? (
                     <Trash2 className="w-5 h-5 text-[#F43F5E]" />
+                  ) : isDowngrade ? (
+                    <AlertTriangle className="w-5 h-5 text-amber-500" />
                   ) : isUpdate ? (
                     <RefreshCw className="w-5 h-5 text-[#10B981]" />
                   ) : (
@@ -553,6 +606,8 @@ export const InstallerApp: React.FC = () => {
                   <h1 className="text-[15px] font-bold text-[var(--fl-text)] leading-snug">
                     {isUninstall
                       ? t.uninstallTitle
+                      : isDowngrade
+                      ? t.downgradeTitle
                       : isUpdate
                       ? t.updateTitle
                       : t.installTitle}
@@ -560,13 +615,21 @@ export const InstallerApp: React.FC = () => {
                   <p className="text-[11.5px] text-[var(--fl-sub)] mt-0.5 leading-snug">
                     {isUninstall
                       ? t.uninstallSubtitle
+                      : isDowngrade
+                      ? t.downgradeSubtitle
                       : isUpdate
                       ? t.updateSubtitle
                       : t.installSubtitle}
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[10.5px] font-mono-tabular">
                     {isUpdate && inspect.existingVersion ? (
-                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/12 text-emerald-500 font-semibold">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-semibold ${
+                          isDowngrade
+                            ? "bg-amber-500/12 text-amber-500"
+                            : "bg-emerald-500/12 text-emerald-500"
+                        }`}
+                      >
                         <span>
                           {t.installedLabel}: v{inspect.existingVersion}
                         </span>
@@ -580,6 +643,13 @@ export const InstallerApp: React.FC = () => {
                           <>
                             <span>·</span>
                             <span>{t.upToDateShort}</span>
+                          </>
+                        ) : isDowngrade ? (
+                          <>
+                            <span>→</span>
+                            <span>
+                              {t.downgradeTargetLabel}: v{inspect.newVersion}
+                            </span>
                           </>
                         ) : (
                           <>
@@ -707,14 +777,19 @@ export const InstallerApp: React.FC = () => {
                     </div>
                   )}
 
-                  {(isUpdate || inspect.runningPidCount > 0) && (
+                  {isDowngrade ? (
+                    <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-amber-500/12 border border-amber-500/30 text-[11px] text-amber-500 leading-snug">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>{t.downgradeNote}</span>
+                    </div>
+                  ) : (isUpdate || inspect.runningPidCount > 0) ? (
                     <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#10B981]/10 border border-[#10B981]/20 text-[11px] text-[#10B981]">
                       <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                       <span className="truncate">
                         {inspect.runningPidCount > 0 ? t.runningNotice : t.preserveNote}
                       </span>
                     </div>
-                  )}
+                  ) : null}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -749,11 +824,15 @@ export const InstallerApp: React.FC = () => {
                 className={`fl-focus h-9 px-5 rounded-xl text-[12.5px] font-semibold text-white inline-flex items-center gap-2 cursor-pointer transition-colors ${
                   isUninstall
                     ? "bg-[#F43F5E] hover:bg-[#E11D48] shadow-sm"
+                    : isDowngrade
+                    ? "bg-amber-600 hover:bg-amber-500 shadow-sm"
                     : "fl-brand-primary"
                 }`}
               >
                 {isUninstall ? (
                   <Trash2 className="w-4 h-4" />
+                ) : isDowngrade ? (
+                  <AlertTriangle className="w-4 h-4" />
                 ) : isUpdate ? (
                   <RefreshCw className="w-4 h-4" />
                 ) : (
@@ -762,6 +841,8 @@ export const InstallerApp: React.FC = () => {
                 <span>
                   {isUninstall
                     ? t.startUninstall
+                    : isDowngrade
+                    ? t.startDowngrade
                     : isAlreadyLatest
                     ? t.startReinstall
                     : isUpdate

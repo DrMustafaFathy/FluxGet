@@ -135,7 +135,11 @@ export async function initDesktopBridge(): Promise<void> {
         "app_detect_browsers"
       ),
 
-    launchExtensionSetup: (params: { browserId: string; openFolder?: boolean }) =>
+    launchExtensionSetup: (params: {
+      browserId: string;
+      openFolder?: boolean;
+      showHelper?: boolean;
+    }) =>
       invoke<{
         ok: boolean;
         copiedPath?: string;
@@ -145,6 +149,7 @@ export async function initDesktopBridge(): Promise<void> {
       }>("app_launch_extension_setup", {
         browserId: params.browserId,
         openFolder: params.openFolder ?? false,
+        showHelper: params.showHelper ?? true,
       }),
 
     closeExtensionHelper: () => invoke<boolean>("ext_helper_close"),

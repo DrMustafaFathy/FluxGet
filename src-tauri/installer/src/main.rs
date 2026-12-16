@@ -1103,17 +1103,61 @@ async fn download_payload_multi_segment(app: &AppHandle, dest_zip: &Path) -> Res
     Ok(())
 }
 
+fn write_first_launch_language_pref(app_language: Option<&str>) {
+    let Some(lang_raw) = app_language else {
+        return;
+    };
+    let lang = lang_raw.trim().to_ascii_lowercase();
+    if lang != "ar" && lang != "en" {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    let cfg_dir = env::var("APPDATA")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| PathBuf::from(s).join("com.fluxget.app"))
+        .unwrap_or_else(|| env::temp_dir().join("com.fluxget.app"));
+    #[cfg(not(target_os = "windows"))]
+    let cfg_dir = env::temp_dir().join("com.fluxget.app");
+
+    // Never override language if an existing user database already stores AppSettings.
+    let store_path = cfg_dir.join("fluxget_local_store.json");
+    if store_path.is_file() {
+        if let Ok(raw) = fs::read_to_string(&store_path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if val
+                    .get("AppSettings")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| !arr.is_empty())
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    let _ = fs::create_dir_all(&cfg_dir);
+    let pref_path = cfg_dir.join("installer_prefs.json");
+    let _ = fs::write(
+        pref_path,
+        json!({ "language": lang }).to_string(),
+    );
+}
+
 #[tauri::command]
 async fn installer_run(
     app: AppHandle,
     install_dir: String,
     create_desktop_shortcut: bool,
     create_start_menu_shortcut: bool,
+    app_language: Option<String>,
 ) -> Result<bool, String> {
     let target_dir = PathBuf::from(install_dir.trim());
     if target_dir.as_os_str().is_empty() {
         return Err("Install directory cannot be empty".to_string());
     }
+    let chosen_app_language = app_language;
 
     let exe_path = env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
     let sfx_footer = read_sfx_footer(&exe_path);
@@ -1250,6 +1294,7 @@ async fn installer_run(
             );
             write_uninstall_registry(&target_dir);
             register_native_messaging_hosts_for_install(&target_dir);
+            write_first_launch_language_pref(chosen_app_language.as_deref());
 
             emit_progress(&app_clone, 100, "done", "");
             Ok(true)

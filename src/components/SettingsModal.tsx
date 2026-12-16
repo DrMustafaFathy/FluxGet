@@ -572,7 +572,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       void refreshDetectedBrowsers();
     };
     window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    let lastConnectedKey = "";
+    const unsubBridge = window.fluxRealm?.onBridgeStatus?.((st) => {
+      if (Array.isArray(st?.connectedBrowsers)) {
+        const key = st.connectedBrowsers.join(",");
+        if (key !== lastConnectedKey) {
+          lastConnectedKey = key;
+          void refreshDetectedBrowsers();
+        }
+      }
+    });
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      unsubBridge?.();
+    };
   }, [isOpen, tab, refreshDetectedBrowsers]);
 
   useEffect(() => {

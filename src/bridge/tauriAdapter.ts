@@ -113,9 +113,12 @@ export async function initDesktopBridge(): Promise<void> {
       invoke<boolean>("bridge_sync_state", { payload: state }),
 
     getDefaultPaths: () =>
-      invoke<{ downloadDir: string; tempDir: string; extensionDir: string }>(
-        "app_get_default_paths"
-      ),
+      invoke<{
+        downloadDir: string;
+        tempDir: string;
+        extensionDir: string;
+        preferredLanguage?: "ar" | "en" | null;
+      }>("app_get_default_paths"),
 
     getAppVersion: () => invoke<string>("app_get_version"),
 

@@ -259,10 +259,27 @@ fn app_get_default_paths(app: AppHandle) -> Value {
         .unwrap_or_else(|_| std::env::temp_dir())
         .join("temp");
     let ext = resolve_extension_folder(&app);
+
+    let cfg_dir = app
+        .path()
+        .app_config_dir()
+        .unwrap_or_else(|_| resolve_fluxget_config_dir());
+    let pref_path = cfg_dir.join("installer_prefs.json");
+    let preferred_language = std::fs::read_to_string(&pref_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| {
+            v.get("language")
+                .and_then(|l| l.as_str())
+                .map(|s| s.trim().to_ascii_lowercase())
+        })
+        .filter(|l| l == "ar" || l == "en");
+
     json!({
         "downloadDir": dl.to_string_lossy(),
         "tempDir": temp.to_string_lossy(),
         "extensionDir": ext.to_string_lossy(),
+        "preferredLanguage": preferred_language,
     })
 }
 
@@ -977,52 +994,85 @@ fn find_windows_browser_exe(exe_name: &str, candidate_paths: &[PathBuf]) -> Opti
 }
 
 #[cfg(target_os = "windows")]
-fn chromium_pref_has_fluxget(pref_path: &Path) -> bool {
-    let Ok(raw) = std::fs::read_to_string(pref_path) else {
-        return false;
-    };
+fn chromium_extract_fluxget_settings(pref_path: &Path) -> Option<serde_json::Map<String, Value>> {
+    let raw = std::fs::read_to_string(pref_path).ok()?;
     if !raw.contains("fnjdkdlomcibgjgomifipnhghfeohblf") {
-        return false;
+        return None;
     }
-    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
-        return false;
-    };
-    let Some(ext) = val
-        .get("extensions")
+    let val = serde_json::from_str::<Value>(&raw).ok()?;
+    val.get("extensions")
         .and_then(|e| e.get("settings"))
         .and_then(|s| s.get("fnjdkdlomcibgjgomifipnhghfeohblf"))
         .and_then(|v| v.as_object())
-    else {
-        return false;
-    };
+        .cloned()
+}
 
-    // Only treat as installed when explicitly enabled (state == 1) without disable reasons
-    let state_val = ext.get("state").and_then(|v| v.as_i64());
-    if state_val != Some(1) {
-        return false;
-    }
-    let has_disable_reasons = match ext.get("disable_reasons") {
-        Some(Value::Number(n)) => n.as_i64().unwrap_or(0) > 0,
-        Some(Value::Array(arr)) => !arr.is_empty(),
-        _ => false,
-    };
-    if has_disable_reasons {
+#[cfg(target_os = "windows")]
+fn chromium_profile_has_fluxget(profile_dir: &Path) -> bool {
+    let prefs = chromium_extract_fluxget_settings(&profile_dir.join("Preferences"));
+    let secure_prefs = chromium_extract_fluxget_settings(&profile_dir.join("Secure Preferences"));
+
+    if prefs.is_none() && secure_prefs.is_none() {
         return false;
     }
 
-    let has_manifest = ext.get("manifest").and_then(|v| v.as_object()).is_some();
-    let path_str = ext
-        .get("path")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(p) = path_str {
-        if !Path::new(p).is_dir() {
+    let entries: Vec<&serde_json::Map<String, Value>> =
+        [prefs.as_ref(), secure_prefs.as_ref()]
+            .into_iter()
+            .flatten()
+            .collect();
+
+    let mut saw_enabled_state = false;
+    let mut saw_active_metadata = false;
+
+    for ext in &entries {
+        // Chromium/Edge may keep `manifest`/`path` in Preferences without `state`
+        // while keeping `state: 1` in Secure Preferences, or omit `state` when active.
+        if let Some(state_val) = ext.get("state").and_then(|v| v.as_i64()) {
+            if state_val == 1 {
+                saw_enabled_state = true;
+            } else {
+                // 0 = disabled, 2 = external/blacklisted/removed
+                return false;
+            }
+        }
+
+        let has_disable_reasons = match ext.get("disable_reasons") {
+            Some(Value::Number(n)) => n.as_i64().unwrap_or(0) > 0,
+            Some(Value::Array(arr)) => arr.iter().any(|item| item.as_i64().unwrap_or(1) != 0),
+            _ => false,
+        };
+        if has_disable_reasons {
             return false;
+        }
+
+        let has_manifest = ext.get("manifest").and_then(|v| v.as_object()).is_some();
+        let has_location = ext.get("location").and_then(|v| v.as_i64()).is_some();
+        let has_active_perms = ext
+            .get("active_permissions")
+            .and_then(|v| v.as_object())
+            .is_some();
+
+        if let Some(p) = ext
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let p_clean = p.strip_prefix(r"\\?\").unwrap_or(p);
+            if Path::new(p_clean).is_dir() {
+                saw_active_metadata = true;
+            } else {
+                return false;
+            }
+        }
+
+        if has_manifest || has_location || has_active_perms {
+            saw_active_metadata = true;
         }
     }
 
-    has_manifest || path_str.is_some()
+    saw_enabled_state || saw_active_metadata
 }
 
 #[cfg(target_os = "windows")]
@@ -1030,11 +1080,8 @@ fn chromium_user_data_has_fluxget(user_data_root: &Path) -> bool {
     if !user_data_root.is_dir() {
         return false;
     }
-    for file_name in ["Preferences", "Secure Preferences"] {
-        let direct = user_data_root.join(file_name);
-        if direct.is_file() && chromium_pref_has_fluxget(&direct) {
-            return true;
-        }
+    if chromium_profile_has_fluxget(user_data_root) {
+        return true;
     }
     let Ok(entries) = std::fs::read_dir(user_data_root) else {
         return false;
@@ -1050,11 +1097,8 @@ fn chromium_user_data_has_fluxget(user_data_root: &Path) -> bool {
             || name == "Opera Stable"
             || name == "Opera GX Stable"
         {
-            for file_name in ["Preferences", "Secure Preferences"] {
-                let fp = p.join(file_name);
-                if fp.is_file() && chromium_pref_has_fluxget(&fp) {
-                    return true;
-                }
+            if chromium_profile_has_fluxget(&p) {
+                return true;
             }
         }
     }
@@ -1070,8 +1114,28 @@ fn firefox_profiles_have_fluxget(profiles_root: &Path) -> bool {
         let ext_json = entry.path().join("extensions.json");
         if ext_json.is_file() {
             if let Ok(raw) = std::fs::read_to_string(&ext_json) {
-                if raw.contains("fluxget@fluxget.app") {
-                    return true;
+                if !raw.contains("fluxget@fluxget.app") {
+                    continue;
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                    if let Some(addons) = val.get("addons").and_then(|v| v.as_array()) {
+                        let active = addons.iter().any(|addon| {
+                            let id_ok = addon.get("id").and_then(|v| v.as_str())
+                                == Some("fluxget@fluxget.app");
+                            let is_active = addon
+                                .get("active")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(true);
+                            let user_disabled = addon
+                                .get("userDisabled")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            id_ok && is_active && !user_disabled
+                        });
+                        if active {
+                            return true;
+                        }
+                    }
                 }
             }
         }
@@ -1194,9 +1258,15 @@ fn detect_installed_browsers_internal() -> Vec<DetectedBrowserInfo> {
 }
 
 #[tauri::command]
-fn app_detect_browsers(app: AppHandle) -> Value {
+fn app_detect_browsers(app: AppHandle, state: TauriState<'_, Arc<AppState>>) -> Value {
     let ext_dir = clean_extension_dir_string(&app);
-    let browsers = detect_installed_browsers_internal();
+    let connected = state.get_connected_browsers();
+    let mut browsers = detect_installed_browsers_internal();
+    for b in &mut browsers {
+        if connected.iter().any(|c| c.eq_ignore_ascii_case(&b.id)) {
+            b.extension_installed = true;
+        }
+    }
     json!({
         "extensionDir": ext_dir,
         "browsers": browsers,
@@ -1205,8 +1275,8 @@ fn app_detect_browsers(app: AppHandle) -> Value {
 
 fn open_or_update_ext_helper_window(app: &AppHandle, browser_id: &str) -> Result<(), String> {
     let url_str = format!("index.html?popup=ext-helper&browser={}", browser_id);
-    let win_w_dp = 404.0_f64;
-    let win_h_dp = 336.0_f64;
+    let win_w_dp = 468.0_f64;
+    let win_h_dp = 416.0_f64;
 
     let mon_opt = resolve_default_popup_monitor(app, None);
     let coords_opt = monitor_work_area_rect(mon_opt.as_ref()).map(|(wa_x, wa_y, wa_w, wa_h, sf)| {
@@ -1215,11 +1285,12 @@ fn open_or_update_ext_helper_window(app: &AppHandle, browser_id: &str) -> Result
         let h_px = (win_h_dp * sf).round() as i32;
         let x_px = (wa_x + wa_w - w_px - margin_px).max(wa_x + 8);
         let y_px = (wa_y + wa_h - h_px - margin_px).max(wa_y + 8);
-        (x_px, y_px, sf)
+        (x_px, y_px, w_px, h_px, sf)
     });
 
     if let Some(existing) = app.get_webview_window("popup-ext-helper") {
-        if let Some((x_px, y_px, _)) = coords_opt {
+        if let Some((x_px, y_px, w_px, h_px, _)) = coords_opt {
+            let _ = existing.set_size(PhysicalSize::new(w_px.max(1) as u32, h_px.max(1) as u32));
             let _ = existing.set_position(PhysicalPosition::new(x_px, y_px));
         }
         let _ = existing.emit("ext-helper:browser", json!({ "browser": browser_id }));
@@ -1246,7 +1317,7 @@ fn open_or_update_ext_helper_window(app: &AppHandle, browser_id: &str) -> Result
     .focused(false)
     .visible(false);
 
-    if let Some((x_px, y_px, sf)) = coords_opt {
+    if let Some((x_px, y_px, _, _, sf)) = coords_opt {
         builder = builder.position((x_px as f64) / sf, (y_px as f64) / sf);
     }
 
@@ -1255,6 +1326,15 @@ fn open_or_update_ext_helper_window(app: &AppHandle, browser_id: &str) -> Result
     #[cfg(target_os = "windows")]
     win32::place_above_noactivate(&win);
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn window_title_looks_like_extensions_page(title_lower: &str) -> bool {
+    title_lower.contains("extensions")
+        || title_lower.contains("الإضافات")
+        || title_lower.contains("ملحقات")
+        || title_lower.contains("add-ons")
+        || title_lower.contains("debugging")
 }
 
 #[tauri::command]
@@ -1277,17 +1357,18 @@ async fn app_launch_extension_setup(
         .cloned()
         .or_else(|| browsers.first().cloned());
 
-    let (resolved_id, browser_name, extensions_url) = if let Some(b) = target_opt {
+    let (resolved_id, browser_name, extensions_url, exe_path_opt) = if let Some(b) = target_opt {
         let _ = std::process::Command::new(&b.executable_path)
             .arg(&b.extensions_url)
             .spawn();
-        (b.id, b.name, b.extensions_url)
+        (b.id, b.name, b.extensions_url, Some(b.executable_path))
     } else {
         let _ = open_path_os(&ext_dir);
         (
             "manual".to_string(),
             "Browser".to_string(),
             "chrome://extensions".to_string(),
+            None,
         )
     };
 
@@ -1297,9 +1378,53 @@ async fn app_launch_extension_setup(
 
     let app_clone = app.clone();
     let helper_browser = resolved_id.clone();
+    let nav_url = extensions_url.clone();
+    let nav_ext_dir = ext_dir.clone();
+    let nav_exe_basename = exe_path_opt
+        .as_deref()
+        .and_then(|p| Path::new(p).file_name())
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(320)).await;
+        tokio::time::sleep(Duration::from_millis(260)).await;
         let _ = open_or_update_ext_helper_window(&app_clone, &helper_browser);
+
+        // Chromium browsers strip chrome:// / edge:// / brave:// URLs passed via external CLI
+        // and open a New Tab instead. If the target browser became active on a non-extensions tab,
+        // focus the address bar (Ctrl+L) and type the internal extensions URL via Unicode SendInput
+        // without disturbing the extension folder path already saved on the clipboard.
+        #[cfg(target_os = "windows")]
+        if !nav_exe_basename.is_empty() && helper_browser != "firefox" && helper_browser != "manual" {
+            let mut matched = false;
+            for _ in 0..38 {
+                if let Some((fg_exe, _)) = win32::foreground_exe_and_title() {
+                    if fg_exe == nav_exe_basename {
+                        matched = true;
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
+            if matched {
+                tokio::time::sleep(Duration::from_millis(380)).await;
+                if let Some((fg_exe, fg_title)) = win32::foreground_exe_and_title() {
+                    if fg_exe == nav_exe_basename && !window_title_looks_like_extensions_page(&fg_title) {
+                        win32::send_ctrl_l();
+                        tokio::time::sleep(Duration::from_millis(110)).await;
+                        if let Some((fg_exe2, _)) = win32::foreground_exe_and_title() {
+                            if fg_exe2 == nav_exe_basename {
+                                win32::send_unicode_text(&nav_url);
+                                tokio::time::sleep(Duration::from_millis(70)).await;
+                                win32::send_enter();
+                            }
+                        }
+                        let _ = arboard::Clipboard::new()
+                            .and_then(|mut cb| cb.set_text(nav_ext_dir.clone()));
+                    }
+                }
+            }
+        }
     });
 
     Ok(json!({
@@ -2808,6 +2933,59 @@ mod win32 {
         fn GetMonitorInfoW(h_monitor: *mut c_void, lpmi: *mut MONITORINFO) -> i32;
         fn GetDpiForWindow(hwnd: *mut c_void) -> u32;
         fn IsIconic(h_wnd: *mut c_void) -> i32;
+        fn GetForegroundWindow() -> *mut c_void;
+        fn GetWindowThreadProcessId(h_wnd: *mut c_void, lpdw_process_id: *mut u32) -> u32;
+        fn GetWindowTextW(h_wnd: *mut c_void, lp_string: *mut u16, n_max_count: i32) -> i32;
+        fn SendInput(c_inputs: u32, p_inputs: *const INPUT, cb_size: i32) -> u32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            dw_process_id: u32,
+        ) -> *mut c_void;
+        fn QueryFullProcessImageNameW(
+            h_process: *mut c_void,
+            dw_flags: u32,
+            lp_exe_name: *mut u16,
+            lpdw_size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct KEYBDINPUT {
+        w_vk: u16,
+        w_scan: u16,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    union INPUT_UNION {
+        ki: KEYBDINPUT,
+        _pad: [u64; 4],
+    }
+
+    #[cfg(target_pointer_width = "32")]
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    union INPUT_UNION {
+        ki: KEYBDINPUT,
+        _pad: [u32; 6],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct INPUT {
+        type_: u32,
+        u: INPUT_UNION,
     }
 
     const SPI_GETWORKAREA: u32 = 0x0030;
@@ -2820,6 +2998,13 @@ mod win32 {
     const HWND_TOP: isize = 0;
     const HWND_TOPMOST: isize = -1;
     const VK_LBUTTON: i32 = 0x01;
+    const INPUT_KEYBOARD: u32 = 1;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    const KEYEVENTF_UNICODE: u32 = 0x0004;
+    const VK_CONTROL: u16 = 0x11;
+    const VK_RETURN: u16 = 0x0D;
+    const VK_KEY_L: u16 = 0x4C;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
     pub fn cursor_pos_phys() -> Option<(i32, i32)> {
         let mut pt = POINT { x: 0, y: 0 };
@@ -3025,6 +3210,132 @@ mod win32 {
             return false;
         };
         unsafe { IsIconic(hwnd.0 as usize as *mut c_void) != 0 }
+    }
+
+    pub fn foreground_exe_and_title() -> Option<(String, String)> {
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut pid: u32 = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid as *mut u32) };
+        if pid == 0 {
+            return None;
+        }
+
+        let hproc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if hproc.is_null() {
+            return None;
+        }
+        let mut path_buf = [0u16; 1024];
+        let mut size = path_buf.len() as u32;
+        let ok = unsafe {
+            QueryFullProcessImageNameW(hproc, 0, path_buf.as_mut_ptr(), &mut size as *mut u32)
+        };
+        unsafe {
+            CloseHandle(hproc);
+        }
+        if ok == 0 || size == 0 {
+            return None;
+        }
+        let full_path = String::from_utf16_lossy(&path_buf[..size as usize]);
+        let exe_name = std::path::Path::new(&full_path)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+
+        let mut title_buf = [0u16; 512];
+        let title_len = unsafe {
+            GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32)
+        };
+        let title = if title_len > 0 {
+            String::from_utf16_lossy(&title_buf[..title_len as usize]).to_ascii_lowercase()
+        } else {
+            String::new()
+        };
+
+        Some((exe_name, title))
+    }
+
+    fn vk_input(w_vk: u16, dw_flags: u32) -> INPUT {
+        INPUT {
+            type_: INPUT_KEYBOARD,
+            u: INPUT_UNION {
+                ki: KEYBDINPUT {
+                    w_vk,
+                    w_scan: 0,
+                    dw_flags,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        }
+    }
+
+    fn unicode_input(code_unit: u16, key_up: bool) -> INPUT {
+        INPUT {
+            type_: INPUT_KEYBOARD,
+            u: INPUT_UNION {
+                ki: KEYBDINPUT {
+                    w_vk: 0,
+                    w_scan: code_unit,
+                    dw_flags: if key_up {
+                        KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                    } else {
+                        KEYEVENTF_UNICODE
+                    },
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        }
+    }
+
+    pub fn send_ctrl_l() {
+        let inputs = [
+            vk_input(VK_CONTROL, 0),
+            vk_input(VK_KEY_L, 0),
+            vk_input(VK_KEY_L, KEYEVENTF_KEYUP),
+            vk_input(VK_CONTROL, KEYEVENTF_KEYUP),
+        ];
+        unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            );
+        }
+    }
+
+    pub fn send_enter() {
+        let inputs = [
+            vk_input(VK_RETURN, 0),
+            vk_input(VK_RETURN, KEYEVENTF_KEYUP),
+        ];
+        unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            );
+        }
+    }
+
+    pub fn send_unicode_text(text: &str) {
+        let mut inputs: Vec<INPUT> = Vec::new();
+        for unit in text.encode_utf16() {
+            inputs.push(unicode_input(unit, false));
+            inputs.push(unicode_input(unit, true));
+        }
+        if !inputs.is_empty() {
+            unsafe {
+                SendInput(
+                    inputs.len() as u32,
+                    inputs.as_ptr(),
+                    std::mem::size_of::<INPUT>() as i32,
+                );
+            }
+        }
     }
 }
 

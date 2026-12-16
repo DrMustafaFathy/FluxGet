@@ -297,9 +297,12 @@ async fn bridge_post_local_import(
 
 async fn bridge_extract(
     State(ctx): State<BridgeCtx>,
+    headers: HeaderMap,
     Query(q): Query<ExtractQuery>,
 ) -> Json<Value> {
-    ctx.state.mark_extension_seen(&ctx.app);
+    let browser_id = extract_browser_id(&headers);
+    ctx.state
+        .mark_extension_seen_from(&ctx.app, browser_id.as_deref());
     let target = q.url.unwrap_or_default();
     if crate::blocklist::is_blocked_adult_url(&target, None) {
         return Json(json!({ "ok": false, "error": crate::blocklist::BLOCKED_ADULT_ERROR }));
@@ -329,9 +332,12 @@ async fn bridge_extract(
 
 async fn bridge_extract_post(
     State(ctx): State<BridgeCtx>,
+    headers: HeaderMap,
     Json(body): Json<ExtractPostBody>,
 ) -> Json<Value> {
-    ctx.state.mark_extension_seen(&ctx.app);
+    let browser_id = extract_browser_id(&headers);
+    ctx.state
+        .mark_extension_seen_from(&ctx.app, browser_id.as_deref());
     if crate::blocklist::is_blocked_adult_url(&body.url, body.referer.as_deref()) {
         return Json(json!({ "ok": false, "error": crate::blocklist::BLOCKED_ADULT_ERROR }));
     }
@@ -386,12 +392,28 @@ async fn bridge_prefetch(
     Json(json!({ "ok": true }))
 }
 
-async fn bridge_ws_upgrade(ws: WebSocketUpgrade, State(ctx): State<BridgeCtx>) -> Response {
-    ws.on_upgrade(move |socket| handle_ws_socket(socket, ctx))
+#[derive(Deserialize, Default)]
+struct WsQuery {
+    browser: Option<String>,
 }
 
-async fn handle_ws_socket(mut socket: WebSocket, ctx: BridgeCtx) {
-    ctx.state.mark_extension_seen(&ctx.app);
+async fn bridge_ws_upgrade(
+    ws: WebSocketUpgrade,
+    State(ctx): State<BridgeCtx>,
+    headers: HeaderMap,
+    Query(q): Query<WsQuery>,
+) -> Response {
+    let browser_id = extract_browser_id(&headers).or_else(|| {
+        q.browser
+            .map(|b| b.trim().to_ascii_lowercase())
+            .filter(|b| !b.is_empty())
+    });
+    ws.on_upgrade(move |socket| handle_ws_socket(socket, ctx, browser_id))
+}
+
+async fn handle_ws_socket(mut socket: WebSocket, ctx: BridgeCtx, browser_id: Option<String>) {
+    ctx.state
+        .mark_extension_seen_from(&ctx.app, browser_id.as_deref());
     let port = ctx.state.bridge_port.load(Ordering::Relaxed);
     let active_port = if port > 0 { port } else { BRIDGE_PORT_START };
     let hello_frame = json!({
@@ -409,7 +431,8 @@ async fn handle_ws_socket(mut socket: WebSocket, ctx: BridgeCtx) {
     }
 
     while let Some(Ok(msg)) = socket.recv().await {
-        ctx.state.mark_extension_seen(&ctx.app);
+        ctx.state
+            .mark_extension_seen_from(&ctx.app, browser_id.as_deref());
         match msg {
             Message::Text(txt) => {
                 let parsed = serde_json::from_str::<Value>(&txt);

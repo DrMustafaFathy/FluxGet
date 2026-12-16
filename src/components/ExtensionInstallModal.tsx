@@ -92,9 +92,20 @@ export const ExtensionInstallModal: React.FC<ExtensionInstallModalProps> = ({
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("focus", onFocus);
+    let lastConnectedKey = "";
+    const unsubBridge = window.fluxRealm?.onBridgeStatus?.((st) => {
+      if (Array.isArray(st?.connectedBrowsers)) {
+        const key = st.connectedBrowsers.join(",");
+        if (key !== lastConnectedKey) {
+          lastConnectedKey = key;
+          void onRefreshBrowsers?.();
+        }
+      }
+    });
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("focus", onFocus);
+      unsubBridge?.();
     };
   }, [isOpen, onClose, onRefreshBrowsers]);
 

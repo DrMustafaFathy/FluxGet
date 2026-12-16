@@ -210,7 +210,12 @@ declare global {
         downloadPath?: string;
         organizeByCategory?: boolean;
       }) => Promise<boolean>;
-      getDefaultPaths?: () => Promise<{ downloadDir: string; tempDir: string; extensionDir: string }>;
+      getDefaultPaths?: () => Promise<{
+        downloadDir: string;
+        tempDir: string;
+        extensionDir: string;
+        preferredLanguage?: Locale | null;
+      }>;
       presentWindow?: () => Promise<boolean>;
       wasStartedInBackground?: () => Promise<boolean>;
       quitApp?: () => Promise<boolean>;
@@ -735,11 +740,15 @@ class RealmLocalDatabase {
     if (this.runtimeMode === "flux-realm" && window.fluxRealm) {
       let defaultDownloadDir = DEFAULT_SETTINGS.downloadDir;
       let defaultTempDir = DEFAULT_SETTINGS.tempDir;
+      let defaultLanguage: Locale = DEFAULT_SETTINGS.language;
       if (window.fluxRealm.getDefaultPaths) {
         try {
           const osPaths = await window.fluxRealm.getDefaultPaths();
           if (osPaths?.downloadDir) defaultDownloadDir = osPaths.downloadDir;
           if (osPaths?.tempDir) defaultTempDir = osPaths.tempDir;
+          if (osPaths?.preferredLanguage === "ar" || osPaths?.preferredLanguage === "en") {
+            defaultLanguage = osPaths.preferredLanguage;
+          }
         } catch {
           // ignore
         }
@@ -751,6 +760,7 @@ class RealmLocalDatabase {
         }
         await window.fluxRealm.upsert("AppSettings", {
           ...DEFAULT_SETTINGS,
+          language: defaultLanguage,
           downloadDir: defaultDownloadDir,
           tempDir: defaultTempDir,
         });

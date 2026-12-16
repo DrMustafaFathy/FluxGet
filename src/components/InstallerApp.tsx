@@ -59,16 +59,12 @@ const COPY = {
     targetLabel: "الإصدار الجديد",
     installDirLabel: "مجلد التثبيت",
     browse: "استعراض",
-    desktopShortcut: "إنشاء اختصار على سطح المكتب",
-    startMenuShortcut: "إضافة إلى قائمة ابدأ",
-    launchAfter: "تشغيل FluxGet بعد اكتمال التثبيت",
-    preserveNote:
-      "ملاحظة: سجل التنزيلات والإعدادات الحالية محفوظة تلقائياً ولن تتأثر.",
-    runningNotice:
-      "سيتم إغلاق النسخة المفتوحة من FluxGet تلقائياً قبل المتابعة.",
-    webInstallerBadge: "مثبّت ويب خفيف",
-    webInstallerNote:
-      "سيتم تنزيل حزمة FluxGet بسرعة عالية عبر اتصالات متعددة (8x) ثم التثبيت تلقائياً.",
+    desktopShortcut: "اختصار سطح المكتب",
+    startMenuShortcut: "اختصار قائمة ابدأ",
+    appLanguageLabel: "لغة البرنامج عند أول تشغيل",
+    preserveNote: "سيتم الحفاظ على تنزيلاتك وإعداداتك تلقائياً.",
+    runningNotice: "سيتم إغلاق FluxGet المفتوح تلقائياً قبل التحديث.",
+    webInstallerBadge: "مثبّت ويب",
     removeUserData: "حذف الإعدادات وسجل التنزيلات أيضاً (ملفاتك المحمّلة لن تُحذف)",
     startInstall: "بدء التثبيت",
     startUpdate: "تحديث الآن",
@@ -121,16 +117,12 @@ const COPY = {
     targetLabel: "New version",
     installDirLabel: "Install Location",
     browse: "Browse",
-    desktopShortcut: "Create Desktop shortcut",
-    startMenuShortcut: "Add Start Menu shortcut",
-    launchAfter: "Launch FluxGet when finished",
-    preserveNote:
-      "Your existing download queue, history, and preferences are preserved safely.",
-    runningNotice:
-      "Any running FluxGet process will close automatically before files are updated.",
+    desktopShortcut: "Desktop shortcut",
+    startMenuShortcut: "Start Menu shortcut",
+    appLanguageLabel: "First-launch app language",
+    preserveNote: "Your downloads, history, and settings are preserved safely.",
+    runningNotice: "Running FluxGet will close automatically before updating.",
     webInstallerBadge: "Web Installer",
-    webInstallerNote:
-      "Lightweight installer: fetches the FluxGet package at full speed using 8x multi-connection acceleration.",
     removeUserData:
       "Also remove app settings and history database (your downloads stay safe)",
     startInstall: "Install FluxGet",
@@ -180,6 +172,8 @@ export const InstallerApp: React.FC = () => {
       : "ar";
 
   const [lang, setLang] = useState<"ar" | "en">(initialLang);
+  const [appLang, setAppLang] = useState<"ar" | "en">(initialLang);
+  const [appLangCustomized, setAppLangCustomized] = useState(false);
   const [dark, setDark] = useState<boolean>(true);
   const [inspect, setInspect] = useState<InstallerInspectInfo>({
     mode:
@@ -198,7 +192,6 @@ export const InstallerApp: React.FC = () => {
   const [stage, setStage] = useState<InstallerStage>("ready");
   const [desktopShortcut, setDesktopShortcut] = useState(true);
   const [startMenuShortcut, setStartMenuShortcut] = useState(true);
-  const [launchAfter, setLaunchAfter] = useState(true);
   const [removeUserData, setRemoveUserData] = useState(false);
 
   const [pct, setPct] = useState(0);
@@ -368,6 +361,7 @@ export const InstallerApp: React.FC = () => {
           installDir: inspect.installDir,
           createDesktopShortcut: desktopShortcut,
           createStartMenuShortcut: startMenuShortcut,
+          appLanguage: inspect.mode === "install" ? appLang : null,
         });
       }
 
@@ -457,7 +451,11 @@ export const InstallerApp: React.FC = () => {
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => setLang((l) => (l === "ar" ? "en" : "ar"))}
+            onClick={() => {
+              const next = lang === "ar" ? "en" : "ar";
+              setLang(next);
+              if (!appLangCustomized) setAppLang(next);
+            }}
             title={lang === "ar" ? "English" : "العربية"}
             className="fl-focus h-8 px-2.5 rounded-lg text-[11px] font-semibold text-[var(--fl-sub)] hover:text-[var(--fl-text)] hover:bg-[var(--fl-card-hover)] flex items-center gap-1 cursor-pointer transition-colors"
           >
@@ -492,39 +490,39 @@ export const InstallerApp: React.FC = () => {
       </header>
 
       {/* Main Content Body */}
-      <main className="flex-1 px-6 py-5 flex flex-col justify-between overflow-y-auto">
+      <main className="flex-1 min-h-0 px-5 py-3.5 flex flex-col justify-between overflow-y-auto">
         {stage === "ready" && (
           <>
-            <div className="space-y-4">
+            <div className="space-y-3">
               {/* Hero Banner */}
-              <div className="flex items-start gap-4 p-4 rounded-xl fl-glass-card">
-                <div className="w-12 h-12 rounded-xl bg-[var(--fl-accent-soft)] flex items-center justify-center shrink-0">
+              <div className="flex items-start gap-3.5 p-3.5 rounded-xl fl-glass-card">
+                <div className="w-11 h-11 rounded-xl bg-[var(--fl-accent-soft)] flex items-center justify-center shrink-0">
                   {isUninstall ? (
-                    <Trash2 className="w-6 h-6 text-[#F43F5E]" />
+                    <Trash2 className="w-5 h-5 text-[#F43F5E]" />
                   ) : isUpdate ? (
-                    <RefreshCw className="w-6 h-6 text-[#10B981]" />
+                    <RefreshCw className="w-5 h-5 text-[#10B981]" />
                   ) : (
-                    <BrandMark size={38} />
+                    <BrandMark size={34} />
                   )}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <h1 className="text-[16px] font-bold text-[var(--fl-text)] leading-snug">
+                  <h1 className="text-[15px] font-bold text-[var(--fl-text)] leading-snug">
                     {isUninstall
                       ? t.uninstallTitle
                       : isUpdate
                       ? t.updateTitle
                       : t.installTitle}
                   </h1>
-                  <p className="text-[12px] text-[var(--fl-sub)] mt-1 leading-relaxed">
+                  <p className="text-[11.5px] text-[var(--fl-sub)] mt-0.5 leading-snug">
                     {isUninstall
                       ? t.uninstallSubtitle
                       : isUpdate
                       ? t.updateSubtitle
                       : t.installSubtitle}
                   </p>
-                  <div className="flex flex-wrap items-center gap-2 mt-2.5 text-[11px] font-mono-tabular">
+                  <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[10.5px] font-mono-tabular">
                     {isUpdate && inspect.existingVersion ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-emerald-500/12 text-emerald-500 font-semibold">
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/12 text-emerald-500 font-semibold">
                         <span>
                           {t.installedLabel}: v{inspect.existingVersion}
                         </span>
@@ -534,7 +532,7 @@ export const InstallerApp: React.FC = () => {
                         </span>
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[var(--fl-accent-soft)] text-[var(--fl-accent)] font-semibold">
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--fl-accent-soft)] text-[var(--fl-accent)] font-semibold">
                         <Sparkles className="w-3 h-3" />
                         <span>
                           {t.versionLabel} v{inspect.newVersion}
@@ -553,9 +551,9 @@ export const InstallerApp: React.FC = () => {
 
               {/* Options */}
               {!isUninstall ? (
-                <div className="space-y-3">
+                <div className="space-y-2.5">
                   <div>
-                    <label className="block text-[11.5px] font-semibold text-[var(--fl-sub)] mb-1.5">
+                    <label className="block text-[11.5px] font-semibold text-[var(--fl-sub)] mb-1">
                       {t.installDirLabel}
                     </label>
                     <div className="flex items-center gap-2">
@@ -579,35 +577,72 @@ export const InstallerApp: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-2 pt-1">
-                    <label className="flex items-center gap-2.5 text-[12px] text-[var(--fl-text)] cursor-pointer">
+                  <div className="grid grid-cols-2 gap-2 pt-0.5">
+                    <label className="flex items-center gap-2 text-[12px] text-[var(--fl-text)] cursor-pointer">
                       <input
                         type="checkbox"
                         checked={desktopShortcut}
                         onChange={(e) => setDesktopShortcut(e.target.checked)}
                         className="w-4 h-4 accent-[#6366F1] rounded cursor-pointer"
                       />
-                      <span>{t.desktopShortcut}</span>
+                      <span className="truncate">{t.desktopShortcut}</span>
                     </label>
-                    <label className="flex items-center gap-2.5 text-[12px] text-[var(--fl-text)] cursor-pointer">
+                    <label className="flex items-center gap-2 text-[12px] text-[var(--fl-text)] cursor-pointer">
                       <input
                         type="checkbox"
                         checked={startMenuShortcut}
                         onChange={(e) => setStartMenuShortcut(e.target.checked)}
                         className="w-4 h-4 accent-[#6366F1] rounded cursor-pointer"
                       />
-                      <span>{t.startMenuShortcut}</span>
+                      <span className="truncate">{t.startMenuShortcut}</span>
                     </label>
                   </div>
 
-                  {(isWebInstaller || isUpdate || inspect.runningPidCount > 0) && (
-                    <div className="flex items-start gap-2.5 p-3 rounded-xl bg-[#10B981]/10 border border-[#10B981]/20 text-[11.5px] text-[#10B981]">
-                      <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
-                      <div className="space-y-0.5">
-                        {isWebInstaller && <p>{t.webInstallerNote}</p>}
-                        {isUpdate && <p>{t.preserveNote}</p>}
-                        {inspect.runningPidCount > 0 && <p>{t.runningNotice}</p>}
+                  {!isUpdate && (
+                    <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl fl-glass-card">
+                      <div className="flex items-center gap-2 text-[11.5px] font-medium text-[var(--fl-text)] min-w-0">
+                        <Languages className="w-3.5 h-3.5 text-[var(--fl-accent)] shrink-0" />
+                        <span className="truncate">{t.appLanguageLabel}</span>
                       </div>
+                      <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[var(--fl-input)] border border-[var(--fl-stroke)] shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAppLang("ar");
+                            setAppLangCustomized(true);
+                          }}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                            appLang === "ar"
+                              ? "bg-[#6366F1] text-white shadow-xs"
+                              : "text-[var(--fl-sub)] hover:text-[var(--fl-text)]"
+                          }`}
+                        >
+                          العربية
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAppLang("en");
+                            setAppLangCustomized(true);
+                          }}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                            appLang === "en"
+                              ? "bg-[#6366F1] text-white shadow-xs"
+                              : "text-[var(--fl-sub)] hover:text-[var(--fl-text)]"
+                          }`}
+                        >
+                          English
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {(isUpdate || inspect.runningPidCount > 0) && (
+                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#10B981]/10 border border-[#10B981]/20 text-[11px] text-[#10B981]">
+                      <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        {inspect.runningPidCount > 0 ? t.runningNotice : t.preserveNote}
+                      </span>
                     </div>
                   )}
                 </div>
@@ -630,7 +665,7 @@ export const InstallerApp: React.FC = () => {
             </div>
 
             {/* Footer Action Buttons */}
-            <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-[var(--fl-stroke)]">
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[var(--fl-stroke)]">
               <button
                 type="button"
                 onClick={handleClose}
@@ -730,37 +765,27 @@ export const InstallerApp: React.FC = () => {
               </p>
 
               {!isUninstall && (
-                <label className="inline-flex items-center gap-2 text-[12px] text-[var(--fl-text)] pt-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={launchAfter}
-                    onChange={(e) => setLaunchAfter(e.target.checked)}
-                    className="w-4 h-4 accent-[#6366F1] rounded cursor-pointer"
-                  />
-                  <span>{t.launchAfter}</span>
-                </label>
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={handleLaunchAndClose}
+                    className="fl-focus h-9 px-5 rounded-xl fl-brand-primary text-[12.5px] font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                  >
+                    <Rocket className="w-4 h-4" />
+                    <span>{t.launchBtn}</span>
+                  </button>
+                </div>
               )}
             </div>
 
-            <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-[var(--fl-stroke)]">
-              {!isUninstall && launchAfter ? (
-                <button
-                  type="button"
-                  onClick={handleLaunchAndClose}
-                  className="fl-focus h-9 px-5 rounded-xl fl-brand-primary text-[12.5px] font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
-                >
-                  <Rocket className="w-4 h-4" />
-                  <span>{t.launchBtn}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleClose}
-                  className="fl-focus h-9 px-5 rounded-xl fl-brand-primary text-[12.5px] font-semibold cursor-pointer transition-colors"
-                >
-                  {t.closeBtn}
-                </button>
-              )}
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[var(--fl-stroke)]">
+              <button
+                type="button"
+                onClick={handleClose}
+                className="fl-focus h-9 px-4 rounded-xl bg-[var(--fl-card)] hover:bg-[var(--fl-card-hover)] border border-[var(--fl-stroke)] text-[12.5px] font-semibold text-[var(--fl-text)] cursor-pointer transition-colors"
+              >
+                {t.closeBtn}
+              </button>
             </div>
           </>
         )}

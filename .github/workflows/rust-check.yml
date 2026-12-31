@@ -1,6 +1,7 @@
 name: Rust Check (Windows)
 
 on:
+  workflow_dispatch:
   push:
     paths:
       - "src-tauri/**"
@@ -10,14 +11,29 @@ on:
       - "src-tauri/**"
       - ".github/workflows/rust-check.yml"
 
+concurrency:
+  group: rust-check-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   cargo-check:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v6.0.3
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
+          workspaces: src-tauri
+      - name: Ensure frontendDist exists for Tauri context
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          if (-not (Test-Path "dist/index.html")) {
+            Set-Content -Path "dist/index.html" -Value "<!doctype html><html><body>FluxGet</body></html>" -Encoding UTF8
+          }
       - name: Check Tauri Rust crate
         run: cargo check --manifest-path src-tauri/Cargo.toml

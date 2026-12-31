@@ -16,6 +16,7 @@ import {
   SegmentProgress,
   TelemetryPopupAction,
   TelemetryPopupSnapshot,
+  TorrentFileEntry,
 } from "../types/app";
 import type { MiniWindowAction, MiniWindowSnapshot } from "../utils/miniWindow";
 
@@ -119,6 +120,7 @@ export const REALM_SCHEMAS: RealmSchemaDefinition[] = [
       launchAtStartup: "bool?",
       taskViewMode: "string?",
       autoCaptureTorrentLinks: "bool?",
+      torrentSequentialDefault: "bool?",
       videoButtonStyle: "string?",
       watermarkCorner: "string?",
       videoTabTheme: "string?",
@@ -410,8 +412,16 @@ declare global {
         sequential?: boolean;
         seedAfterComplete?: boolean;
         uploadLimitKbps?: number;
+        boundInterfaceIps?: string[];
       }) => Promise<{ ok: boolean; engine: "aria2c" | "fallback"; error?: string }>;
       stopTorrentDownload?: (taskId: string) => Promise<boolean>;
+      getDiagnosticsLogs?: (maxBytes?: number) => Promise<string>;
+      getDiagnosticsLogPath?: () => Promise<string>;
+      clearDiagnosticsLogs?: () => Promise<boolean>;
+      checkFreeDiskSpace?: (
+        path: string,
+        requiredBytes: number
+      ) => Promise<{ ok: boolean; availableBytes?: number | null; error?: string }>;
       fetchTorrentMetadata?: (sourceUri: string) => Promise<{
         ok: boolean;
         infoHash?: string;
@@ -530,6 +540,7 @@ declare global {
           uploadSpeedBps?: number;
           uploadedBytes?: number;
           shareRatio?: number;
+          files?: TorrentFileEntry[];
           done?: boolean;
           sha256?: string;
           error?: string;
@@ -655,6 +666,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   launchAtStartup: true,
   taskViewMode: "list",
   autoCaptureTorrentLinks: true,
+  torrentSequentialDefault: true,
   videoButtonStyle: "watermark",
   watermarkCorner: "left",
   videoTabTheme: "auto",

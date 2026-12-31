@@ -60,16 +60,52 @@ async function validateExternalUrl(rawUrl: unknown, referer?: unknown): Promise<
       throw new Error("Private network addresses are not permitted");
     }
   } else {
-    try {
-      const records = await dns.lookup(hostname, { all: true });
-      if (!records.length || records.some((r) => isPrivateIp(r.address))) {
-        throw new Error("Private network addresses are not permitted");
-      }
-    } catch (err) {
-      if (err instanceof Error && err.message.includes("not permitted")) throw err;
+    const records = await dns.lookup(hostname, { all: true });
+    if (!records.length || records.some((r) => isPrivateIp(r.address))) {
+      throw new Error("Private network addresses are not permitted");
     }
   }
   return parsed;
+}
+
+async function fetchWithValidatedRedirects(
+  initialUrl: URL,
+  init: { method?: string; headers?: Record<string, string>; referer?: unknown },
+  maxHops = 6
+): Promise<{ response: Response; finalUrl: string }> {
+  let current = initialUrl;
+  const reqHeaders: Record<string, string> = { ...(init.headers || {}) };
+
+  for (let hop = 0; hop <= maxHops; hop++) {
+    const response = await fetch(current.toString(), {
+      method: init.method || "GET",
+      headers: reqHeaders,
+      redirect: "manual",
+      signal: AbortSignal.timeout(20_000),
+    });
+
+    if ([301, 302, 303, 307, 308].includes(response.status) && hop < maxHops) {
+      const loc = response.headers.get("location");
+      if (loc) {
+        const nextUrl = new URL(loc, current);
+        await validateExternalUrl(nextUrl.toString(), init.referer);
+        if (nextUrl.origin !== current.origin) {
+          for (const key of Object.keys(reqHeaders)) {
+            const lk = key.toLowerCase();
+            if (lk === "cookie" || lk === "authorization" || lk === "proxy-authorization") {
+              delete reqHeaders[key];
+            }
+          }
+        }
+        current = nextUrl;
+        continue;
+      }
+    }
+
+    return { response, finalUrl: current.toString() };
+  }
+
+  throw new Error("Too many redirects");
 }
 
 function buildOutboundHeaders(params: {
@@ -322,14 +358,20 @@ async function startServer() {
     try {
       const targetUrl = await validateExternalUrl(req.body?.url, req.body?.referer);
       const headers = buildOutboundHeaders(req.body || {});
-      let response = await fetch(targetUrl.toString(), { method: "HEAD", headers, redirect: "follow" });
+      let { response, finalUrl } = await fetchWithValidatedRedirects(targetUrl, {
+        method: "HEAD",
+        headers,
+        referer: req.body?.referer,
+      });
 
       if (response.status === 405 || response.status === 501 || !response.ok) {
-        response = await fetch(targetUrl.toString(), {
+        const rangeRes = await fetchWithValidatedRedirects(targetUrl, {
           method: "GET",
           headers: { ...headers, Range: "bytes=0-0" },
-          redirect: "follow",
+          referer: req.body?.referer,
         });
+        response = rangeRes.response;
+        finalUrl = rangeRes.finalUrl;
       }
 
       const contentRange = response.headers.get("content-range") || "";
@@ -343,7 +385,6 @@ async function startServer() {
       const acceptRanges =
         response.status === 206 ||
         (response.headers.get("accept-ranges") || "").toLowerCase().includes("bytes");
-      const finalUrl = response.url || targetUrl.toString();
       const contentType = response.headers.get("content-type") || "application/octet-stream";
       const fileName = extractFilenameFromHeaders(finalUrl, response.headers);
 
@@ -379,7 +420,10 @@ async function startServer() {
       }
       const headers = buildOutboundHeaders(req.body || {});
       headers["Range"] = `bytes=${start}-${end}`;
-      const upstream = await fetch(targetUrl.toString(), { headers, redirect: "follow" });
+      const { response: upstream } = await fetchWithValidatedRedirects(targetUrl, {
+        headers,
+        referer: req.body?.referer,
+      });
       if (!upstream.ok && upstream.status !== 206) {
         return res.status(upstream.status).json({ error: `Upstream HTTP ${upstream.status}` });
       }
@@ -405,7 +449,10 @@ async function startServer() {
       ) {
         headers["Range"] = `bytes=${byteRange.offset}-${byteRange.offset + byteRange.length - 1}`;
       }
-      const upstream = await fetch(targetUrl.toString(), { headers, redirect: "follow" });
+      const { response: upstream } = await fetchWithValidatedRedirects(targetUrl, {
+        headers,
+        referer: req.body?.referer,
+      });
       if (!upstream.ok && upstream.status !== 206) {
         return res.status(upstream.status).json({ error: `Upstream HTTP ${upstream.status}` });
       }

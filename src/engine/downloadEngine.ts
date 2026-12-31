@@ -398,6 +398,7 @@ export function rebalanceSegmentsForConnections(
     return buildInitialSegments(task.totalBytes, clamped, ratio);
   }
   if (segments.length === clamped) return segments;
+  if (segments.some((s) => (s.downloadedBytes || 0) > 0)) return segments;
 
   const ratio = task.totalBytes > 0 ? task.downloadedBytes / task.totalBytes : 0;
   return buildInitialSegments(task.totalBytes, clamped, ratio);
@@ -435,7 +436,7 @@ export async function pauseDownloadTask(task: DownloadTask) {
   void flushPendingDataUsage();
   if (typeof window !== "undefined") {
     await window.fluxRealm?.pauseNativeDownload?.(task._id).catch(() => {});
-    window.fluxRealm?.stopTorrentDownload?.(task._id).catch(() => {});
+    await window.fluxRealm?.stopTorrentDownload?.(task._id).catch(() => {});
   }
   const latestAll = await realmDb.objects<DownloadTask>("DownloadTask");
   const latest = latestAll.find((t) => t._id === task._id);
@@ -523,6 +524,9 @@ export async function startOrResumeDownloadTask(
           selectedFileIndexes = undefined;
         }
       }
+      // Subscribe before invoking startTorrentDownload so double-clicks cannot spawn duplicates
+      // and early progress/error events from aria2c are never missed.
+      runElectronTorrentTracker(workingTask, fallbackNet);
       const started = await window.fluxRealm.startTorrentDownload({
         taskId: workingTask._id,
         sourceUri: workingTask.url,
@@ -532,13 +536,23 @@ export async function startOrResumeDownloadTask(
         torrentBase64: workingTask.torrentBase64,
         bandwidthLimitKbps: workingTask.bandwidthLimitKbps,
         selectedFileIndexes,
-        sequential: Boolean(workingTask.torrentSequential),
+        sequential:
+          workingTask.torrentSequential ?? settings.torrentSequentialDefault ?? true,
         seedAfterComplete: false,
         uploadLimitKbps: workingTask.torrentUploadLimitKbps ?? 0,
+        boundInterfaceIps:
+          settings.multiWanEnabled && activeInterfaces.length > 0
+            ? activeInterfaces.map((i) => i.address).filter(Boolean)
+            : undefined,
       });
       if (started.ok && started.engine === "aria2c") {
-        runElectronTorrentTracker(workingTask, fallbackNet);
         return;
+      }
+      const prevRunner = activeRunners.get(workingTask._id);
+      if (prevRunner) {
+        prevRunner.aborted = true;
+        prevRunner.unsubTorrent?.();
+        activeRunners.delete(workingTask._id);
       }
       clearUsageBaseline(workingTask._id);
       await realmDb.upsert("DownloadTask", {
@@ -641,7 +655,7 @@ async function runElectronNativeDownload(
         ev.segments || parseSegmentsJsonSafely(latest.segmentsJson)
       ).map((s: SegmentProgress) => ({
         ...s,
-        downloadedBytes: s.endByte - s.startByte + 1,
+        downloadedBytes: s.endByte >= s.startByte ? s.endByte - s.startByte + 1 : 0,
         state: "done" as const,
       }));
       await realmDb.upsert("DownloadTask", {
@@ -820,22 +834,61 @@ function runElectronTorrentTracker(task: DownloadTask, fallbackNet: NetworkTarge
       runner.aborted = true;
       runner.unsubTorrent?.();
       activeRunners.delete(task._id);
-      recordUsageProgress(task._id, latest.totalBytes, undefined, fallbackNet);
+      const finalTorrentBytes = ev.downloadedBytes ?? ev.totalBytes ?? latest.totalBytes;
+      recordUsageProgress(task._id, finalTorrentBytes, undefined, fallbackNet);
       clearUsageBaseline(task._id);
       void flushPendingDataUsage();
       const segs: SegmentProgress[] = parseSegmentsJsonSafely(latest.segmentsJson).map((s) => ({
         ...s,
-        downloadedBytes: s.endByte - s.startByte + 1,
+        downloadedBytes: s.endByte >= s.startByte ? s.endByte - s.startByte + 1 : 0,
         state: "done" as const,
       }));
+      let completedFilesJson = latest.torrentFilesJson;
+      if (latest.torrentFilesJson) {
+        try {
+          const existing = JSON.parse(latest.torrentFilesJson);
+          if (Array.isArray(existing)) {
+            let selectedSet: Set<number> | null = null;
+            if (latest.torrentSelectedFilesJson) {
+              try {
+                const parsedSel = JSON.parse(latest.torrentSelectedFilesJson);
+                if (Array.isArray(parsedSel) && parsedSel.length > 0) {
+                  selectedSet = new Set(parsedSel.filter((n): n is number => typeof n === "number"));
+                }
+              } catch {
+                selectedSet = null;
+              }
+            }
+            completedFilesJson = JSON.stringify(
+              existing.map((f: Record<string, unknown>, idx: number) => {
+                const fIdx = typeof f.index === "number" ? f.index : idx + 1;
+                const isSelected = selectedSet ? selectedSet.has(fIdx) : f.selected !== false;
+                const len = typeof f.length === "number" ? f.length : 0;
+                return {
+                  ...f,
+                  index: fIdx,
+                  selected: isSelected,
+                  completedBytes: isSelected ? len : typeof f.completedBytes === "number" ? f.completedBytes : 0,
+                  status: isSelected ? "complete" : "skipped",
+                  pct: isSelected ? 100 : 0,
+                };
+              })
+            );
+          }
+        } catch {
+          completedFilesJson = latest.torrentFilesJson;
+        }
+      }
       await realmDb.upsert("DownloadTask", {
         ...latest,
         status: "complete",
-        downloadedBytes: latest.totalBytes,
+        totalBytes: ev.totalBytes ?? latest.totalBytes,
+        downloadedBytes: finalTorrentBytes,
         speedBps: 0,
         etaSeconds: 0,
         sha256: ev.sha256 || latest.sha256,
         segmentsJson: JSON.stringify(segs),
+        torrentFilesJson: completedFilesJson,
         lastTryAt: Date.now(),
       });
       return;
@@ -869,6 +922,55 @@ function runElectronTorrentTracker(task: DownloadTask, fallbackNet: NetworkTarge
         : ev.speedBps > 0
         ? Math.ceil(remaining / ev.speedBps)
         : 0;
+    let nextTorrentFilesJson = latest.torrentFilesJson;
+    if (Array.isArray(ev.files) && ev.files.length > 0) {
+      let existingList: Array<Record<string, unknown>> = [];
+      if (latest.torrentFilesJson) {
+        try {
+          const parsed = JSON.parse(latest.torrentFilesJson);
+          if (Array.isArray(parsed)) existingList = parsed;
+        } catch {
+          existingList = [];
+        }
+      }
+      if (existingList.length === 0) {
+        const normSave = latest.savePath.replace(/[\\/]+$/, "").replace(/\\/g, "/").toLowerCase();
+        nextTorrentFilesJson = JSON.stringify(
+          ev.files.map((f) => {
+            const fp = (f.path || "").replace(/\\/g, "/");
+            const rel =
+              normSave && fp.toLowerCase().startsWith(normSave + "/")
+                ? fp.slice(normSave.length + 1)
+                : fp.replace(/^[A-Za-z]:\//, "");
+            return { ...f, path: rel || f.path };
+          })
+        );
+      } else {
+        const byIndex = new Map<number, (typeof ev.files)[number]>();
+        for (const f of ev.files) {
+          if (typeof f.index === "number" && f.index > 0) byIndex.set(f.index, f);
+        }
+        nextTorrentFilesJson = JSON.stringify(
+          existingList.map((entry, idx) => {
+            const fIdx = typeof entry.index === "number" ? entry.index : idx + 1;
+            const live = byIndex.get(fIdx);
+            if (!live) return entry;
+            return {
+              ...entry,
+              index: fIdx,
+              length:
+                typeof live.length === "number" && live.length > 0
+                  ? live.length
+                  : entry.length,
+              completedBytes: live.completedBytes ?? 0,
+              selected: live.selected ?? true,
+              status: live.status,
+              pct: live.pct,
+            };
+          })
+        );
+      }
+    }
     await realmDb.upsert("DownloadTask", {
       ...latest,
       totalBytes: total,
@@ -881,6 +983,7 @@ function runElectronTorrentTracker(task: DownloadTask, fallbackNet: NetworkTarge
       shareRatio: ev.shareRatio ?? latest.shareRatio ?? 0,
       etaSeconds: stableEta,
       segmentsJson: JSON.stringify(segs),
+      torrentFilesJson: nextTorrentFilesJson,
       lastTryAt: Date.now(),
     });
   };
@@ -1541,11 +1644,12 @@ async function runWebRealDownload(
               : res.bytes.byteLength > expectedChunkLen
               ? res.bytes.subarray(0, expectedChunkLen)
               : res.bytes;
-          if (boundedChunk.byteLength > 0) {
-            subChunks.push(boundedChunk);
-            segTotalLen += boundedChunk.byteLength;
+          if (boundedChunk.byteLength <= 0) {
+            throw new Error("Server returned empty chunk before segment end");
           }
-          cursor = subEnd + 1;
+          subChunks.push(boundedChunk);
+          segTotalLen += boundedChunk.byteLength;
+          cursor += boundedChunk.byteLength;
           seg.downloadedBytes = Math.min(segLen, segTotalLen);
         }
 

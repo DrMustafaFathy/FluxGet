@@ -204,7 +204,44 @@ impl DownloadCtrl {
                 "segments": segs,
             });
             if let Ok(raw) = serde_json::to_string(&meta_json) {
-                let _ = std::fs::write(&snap.meta_path, raw);
+                let tmp_name = format!(
+                    "{}.tmp",
+                    snap.meta_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("meta")
+                );
+                let tmp_path = snap.meta_path.with_file_name(tmp_name);
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(&tmp_path)
+                {
+                    if f.write_all(raw.as_bytes())
+                        .and_then(|_| f.sync_all())
+                        .is_ok()
+                    {
+                        drop(f);
+                        let mut renamed = false;
+                        for attempt in 0..4 {
+                            if std::fs::rename(&tmp_path, &snap.meta_path).is_ok() {
+                                renamed = true;
+                                break;
+                            }
+                            if attempt < 3 {
+                                std::thread::sleep(Duration::from_millis(12 * (attempt as u64 + 1)));
+                            }
+                        }
+                        if !renamed {
+                            let _ = std::fs::remove_file(&tmp_path);
+                        }
+                    } else {
+                        drop(f);
+                        let _ = std::fs::remove_file(&tmp_path);
+                    }
+                }
             }
             let _ = app.emit(
                 "download:progress",
@@ -225,6 +262,8 @@ impl DownloadCtrl {
 pub struct TorrentCtrl {
     pub child_pid: AtomicU32,
     pub stop_tx: watch::Sender<bool>,
+    pub rpc_port: AtomicU16,
+    pub rpc_secret: Mutex<String>,
 }
 
 pub struct ExtractCacheEntry {
@@ -522,6 +561,15 @@ impl AppState {
                 }
             }
         }
+        if let Ok(mut g) = self.torrent_processes.lock() {
+            for (_, ctrl) in g.drain() {
+                let _ = ctrl.stop_tx.send(true);
+                let pid = ctrl.child_pid.swap(0, Ordering::AcqRel);
+                if pid != 0 {
+                    pids.push(pid);
+                }
+            }
+        }
         if let Ok(mut g) = self.active_probe_pids.lock() {
             for pid in g.drain() {
                 if pid != 0 {
@@ -637,7 +685,22 @@ impl AppState {
                         );
                     } else {
                         drop(file);
-                        if let Err(err) = std::fs::rename(&tmp_path, &path) {
+                        let mut last_err = None;
+                        for attempt in 0..6 {
+                            match std::fs::rename(&tmp_path, &path) {
+                                Ok(_) => {
+                                    last_err = None;
+                                    break;
+                                }
+                                Err(err) => {
+                                    last_err = Some(err);
+                                    if attempt < 5 {
+                                        std::thread::sleep(Duration::from_millis(20 * (attempt as u64 + 1)));
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(err) = last_err {
                             eprintln!(
                                 "FluxGet failed to persist store {:?} -> {:?}: {}",
                                 tmp_path, path, err
@@ -982,12 +1045,43 @@ fn sanitize_local_filename(raw_name: &str, src_path: &Path) -> String {
             c => c,
         })
         .collect();
-    let trimmed = cleaned.trim().trim_matches('.');
-    if trimmed.is_empty() {
+    let trimmed = cleaned.trim().trim_end_matches(&['.', ' '][..]).trim_start_matches('.');
+    let mut name = if trimmed.is_empty() {
         "download".to_string()
     } else {
         trimmed.to_string()
+    };
+    let stem_upper = name
+        .split('.')
+        .next()
+        .unwrap_or(&name)
+        .to_ascii_uppercase();
+    const RESERVED: &[&str] = &[
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+        "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    if RESERVED.contains(&stem_upper.as_str()) {
+        name = format!("_{}", name);
     }
+    if name.chars().count() > 180 {
+        let p = Path::new(&name);
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| e.chars().count() <= 16)
+            .map(|e| format!(".{}", e))
+            .unwrap_or_default();
+        let max_stem = 180usize.saturating_sub(ext.chars().count());
+        let stem: String = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("download")
+            .chars()
+            .take(max_stem)
+            .collect();
+        name = format!("{}{}", stem.trim_end_matches(&['.', ' '][..]), ext);
+    }
+    name
 }
 
 fn resolve_unique_dest_path(dest_dir: &Path, file_name: &str) -> PathBuf {
@@ -1534,6 +1628,25 @@ fn classify_interface_type(name: &str) -> &'static str {
     "other"
 }
 
+fn is_virtual_switch_interface(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "vethernet",
+        "hyper-v",
+        "wsl",
+        "vmware",
+        "virtualbox",
+        "vboxnet",
+        "docker0",
+        "virbr",
+        "isatap",
+        "teredo",
+        "npcap",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+}
+
 pub fn get_active_network_interfaces() -> Vec<NetworkInterfaceInfo> {
     let Ok(ifaces) = if_addrs::get_if_addrs() else {
         return Vec::new();
@@ -1542,7 +1655,7 @@ pub fn get_active_network_interfaces() -> Vec<NetworkInterfaceInfo> {
     let mut seen = HashSet::new();
 
     for iface in ifaces {
-        if iface.is_loopback() {
+        if iface.is_loopback() || is_virtual_switch_interface(&iface.name) {
             continue;
         }
         let (address, netmask, family) = match iface.addr {

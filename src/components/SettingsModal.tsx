@@ -428,6 +428,7 @@ function normalizeSettingsSnapshot(
     launchAtStartup: s.launchAtStartup ?? true,
     taskViewMode: s.taskViewMode ?? "list",
     autoCaptureTorrentLinks: s.autoCaptureTorrentLinks ?? true,
+    torrentSequentialDefault: s.torrentSequentialDefault ?? true,
     videoButtonStyle: s.videoButtonStyle === "tab" ? "tab" : "watermark",
     watermarkCorner: s.watermarkCorner === "right" ? "right" : "left",
     videoTabTheme:
@@ -475,6 +476,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   );
   const [draftExclusions, setDraftExclusions] = useState<ExclusionRule[]>(exclusions);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [diagLogPath, setDiagLogPath] = useState("");
+  const [diagCopied, setDiagCopied] = useState(false);
+  const [diagConfirmClear, setDiagConfirmClear] = useState(false);
+  const [diagBusy, setDiagBusy] = useState(false);
   const [storeOptionsOpen, setStoreOptionsOpen] = useState(false);
   const [detectedBrowsers, setDetectedBrowsers] = useState<DetectedBrowserInfo[]>([]);
   const [extensionDir, setExtensionDir] = useState("");
@@ -518,6 +523,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setExcludeDomain("");
       setPattern("");
       setConfirmReset(false);
+      setDiagCopied(false);
+      setDiagConfirmClear(false);
+      if (window.fluxRealm?.getDiagnosticsLogPath) {
+        window.fluxRealm
+          .getDiagnosticsLogPath()
+          .then((p) => {
+            if (p) setDiagLogPath(p);
+          })
+          .catch(() => {});
+      }
       setStoreOptionsOpen(false);
       setShowVideoOverlayPreview(false);
       setWatermarkPreviewMenuOpen(false);
@@ -1392,6 +1407,94 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             )}
                           </div>
                         </div>
+
+                        {window.fluxRealm?.getDiagnosticsLogs && (
+                          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 min-w-0">
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5]">
+                                {isAr ? "سجل التشخيص والأخطاء" : "Diagnostics Log"}
+                              </div>
+                              <div className="text-[11px] text-[#64748b] dark:text-[#A1A1AA] mt-0.5 truncate" title={diagLogPath || undefined}>
+                                {diagLogPath
+                                  ? diagLogPath
+                                  : isAr
+                                  ? "انسخ آخر سجلات الأخطاء والاتصال للمساعدة في تتبع أي مشكلة."
+                                  : "Copy recent download, torrent, and network logs to help diagnose issues."}
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                disabled={diagBusy}
+                                onClick={async () => {
+                                  if (!window.fluxRealm?.getDiagnosticsLogs) return;
+                                  setDiagBusy(true);
+                                  try {
+                                    const text = await window.fluxRealm.getDiagnosticsLogs(65536);
+                                    const payload =
+                                      text.trim() ||
+                                      (isAr ? "السجل فارغ حالياً." : "Diagnostics log is empty.");
+                                    if (window.fluxRealm.writeClipboardText) {
+                                      await window.fluxRealm.writeClipboardText(payload);
+                                    } else if (navigator.clipboard?.writeText) {
+                                      await navigator.clipboard.writeText(payload);
+                                    }
+                                    setDiagCopied(true);
+                                    window.setTimeout(() => setDiagCopied(false), 1800);
+                                  } finally {
+                                    setDiagBusy(false);
+                                  }
+                                }}
+                                className="fl-focus inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] text-[#0f172a] dark:text-[#F4F4F5] cursor-pointer transition disabled:opacity-50"
+                              >
+                                {diagCopied ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5 text-[#6366f1]" />
+                                )}
+                                <span>
+                                  {diagCopied
+                                    ? isAr
+                                      ? "تم النسخ"
+                                      : "Copied"
+                                    : isAr
+                                    ? "نسخ السجل"
+                                    : "Copy Logs"}
+                                </span>
+                              </button>
+                              {!diagConfirmClear ? (
+                                <button
+                                  type="button"
+                                  disabled={diagBusy}
+                                  onClick={() => setDiagConfirmClear(true)}
+                                  className="fl-focus inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] hover:bg-rose-500/10 hover:text-rose-500 text-[#64748b] dark:text-[#A1A1AA] cursor-pointer transition disabled:opacity-50"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>{isAr ? "مسح" : "Clear"}</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={diagBusy}
+                                  onClick={async () => {
+                                    if (!window.fluxRealm?.clearDiagnosticsLogs) return;
+                                    setDiagBusy(true);
+                                    try {
+                                      await window.fluxRealm.clearDiagnosticsLogs();
+                                    } finally {
+                                      setDiagBusy(false);
+                                      setDiagConfirmClear(false);
+                                    }
+                                  }}
+                                  className="fl-focus inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-rose-600 hover:bg-rose-700 text-white cursor-pointer transition disabled:opacity-50"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>{isAr ? "تأكيد" : "Confirm"}</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
 
                         {onCheckUpdates && (
                           <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 px-4 py-3 min-w-0">
@@ -2810,6 +2913,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           checked={draft.autoCaptureTorrentLinks ?? true}
                           onChange={(autoCaptureTorrentLinks) =>
                             setDraft((prev) => ({ ...prev, autoCaptureTorrentLinks }))
+                          }
+                        />
+                        <ToggleRow
+                          title={
+                            isAr
+                              ? "التحميل التتابعي للتورنت (افتراضي)"
+                              : "Sequential torrent downloads (default)"
+                          }
+                          description={
+                            isAr
+                              ? "يحمّل أجزاء التورنت بالترتيب من البداية للنهاية لتتمكن من معاينة الملفات مبكراً. يمكنك إيقافه للعودة إلى التحميل العادي (أندر قطعة أولاً)."
+                              : "Downloads torrent pieces in order from start to finish so media can be previewed early. Turn off to use standard rarest-first order."
+                          }
+                          checked={draft.torrentSequentialDefault ?? true}
+                          onChange={(torrentSequentialDefault) =>
+                            setDraft((prev) => ({ ...prev, torrentSequentialDefault }))
                           }
                         />
                         <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 min-w-0">

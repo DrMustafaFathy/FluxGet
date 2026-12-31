@@ -44,11 +44,34 @@ struct ExtractPostBody {
     referer: Option<String>,
 }
 
-fn apply_cors_pna_headers(headers: &mut HeaderMap) {
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_ORIGIN,
-        HeaderValue::from_static("*"),
-    );
+fn is_allowed_bridge_origin(origin: &str) -> bool {
+    let o = origin.trim().to_ascii_lowercase();
+    if o.starts_with("chrome-extension://")
+        || o.starts_with("moz-extension://")
+        || o.starts_with("ms-browser-extension://")
+        || o.starts_with("safari-web-extension://")
+        || o.starts_with("http://127.0.0.1")
+        || o.starts_with("https://127.0.0.1")
+        || o.starts_with("http://localhost")
+        || o.starts_with("https://localhost")
+        || o == "tauri://localhost"
+        || o == "http://tauri.localhost"
+        || o == "https://tauri.localhost"
+    {
+        return true;
+    }
+    false
+}
+
+fn apply_cors_pna_headers(headers: &mut HeaderMap, req_origin: Option<&str>) {
+    if let Some(origin) = req_origin {
+        if is_allowed_bridge_origin(origin) {
+            if let Ok(val) = HeaderValue::from_str(origin.trim()) {
+                headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+                headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+            }
+        }
+    }
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_METHODS,
         HeaderValue::from_static("GET, POST, OPTIONS"),
@@ -127,13 +150,23 @@ fn extract_browser_id(headers: &HeaderMap) -> Option<String> {
 }
 
 async fn cors_pna_middleware(req: Request<Body>, next: Next) -> Response {
+    let req_origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
     if req.method() == Method::OPTIONS {
+        if let Some(ref origin) = req_origin {
+            if !is_allowed_bridge_origin(origin) {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+        }
         let mut resp = StatusCode::NO_CONTENT.into_response();
-        apply_cors_pna_headers(resp.headers_mut());
+        apply_cors_pna_headers(resp.headers_mut(), req_origin.as_deref());
         return resp;
     }
     let mut resp = next.run(req).await;
-    apply_cors_pna_headers(resp.headers_mut());
+    apply_cors_pna_headers(resp.headers_mut(), req_origin.as_deref());
     resp
 }
 
@@ -160,6 +193,15 @@ async fn bridge_auth_middleware(
     next: Next,
 ) -> Response {
     if req.uri().path() == "/hello" && req.method() == Method::GET {
+        if let Some(origin) = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+            if !is_allowed_bridge_origin(origin) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "ok": false, "app": "FluxGet", "error": "forbidden_origin" })),
+                )
+                    .into_response();
+            }
+        }
         return next.run(req).await;
     }
 
@@ -435,6 +477,14 @@ async fn handle_ws_socket(mut socket: WebSocket, ctx: BridgeCtx, browser_id: Opt
             .mark_extension_seen_from(&ctx.app, browser_id.as_deref());
         match msg {
             Message::Text(txt) => {
+                if txt.len() > MAX_BRIDGE_BODY_BYTES {
+                    let _ = socket
+                        .send(Message::Text(
+                            json!({ "ok": false, "error": "Payload too large" }).to_string(),
+                        ))
+                        .await;
+                    continue;
+                }
                 let parsed = serde_json::from_str::<Value>(&txt);
                 let reply = match parsed {
                     Ok(v) if v.get("type").and_then(|t| t.as_str()) == Some("ping") => {

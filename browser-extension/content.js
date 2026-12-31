@@ -362,8 +362,7 @@ const attachedContainers = new WeakSet();
 let hoveredVideo = null;
 let lastActiveVideo = null;
 let hoverLeaveTimer = null;
-let observedResizeVideo = null;
-let observedResizePlayer = null;
+const observedResizeElements = new Set();
 let globalSourceGeneration = 0;
 const videoResizeObserver =
   typeof ResizeObserver !== "undefined"
@@ -1528,6 +1527,31 @@ function computeOverlayVisibleClip(rawLeft, rawTop, barWidth, barHeight, visible
   };
 }
 
+function getTopStickyHeaderBottom(sampleX, maxTopY) {
+  if (maxTopY <= 4 || typeof document.elementFromPoint !== "function") return 4;
+  try {
+    const cx = Math.max(8, Math.min(window.innerWidth - 8, sampleX));
+    const el = document.elementFromPoint(cx, 6);
+    if (!el) return 4;
+    let cur = el;
+    for (let i = 0; i < 6 && cur && cur !== document.body && cur !== document.documentElement; i++) {
+      if (cur.id === PORTAL_ID || cur.classList?.contains("fluxget-external-bar")) {
+        cur = cur.parentElement;
+        continue;
+      }
+      const st = window.getComputedStyle(cur);
+      if (st.position === "fixed" || st.position === "sticky") {
+        const r = cur.getBoundingClientRect();
+        if (r.top <= 10 && r.bottom > 0 && r.bottom <= 160 && r.width >= window.innerWidth * 0.45) {
+          return Math.max(4, Math.ceil(r.bottom) + 4);
+        }
+      }
+      cur = cur.parentElement;
+    }
+  } catch {}
+  return 4;
+}
+
 function positionBarOutsideVideo(video, bar) {
   if (!video || !video.isConnected) {
     destroyFloatingBar(bar);
@@ -1572,7 +1596,6 @@ function positionBarOutsideVideo(video, bar) {
       : autoIsDark;
   const menu = bar.querySelector(".fluxget-quality-menu");
 
-  // Shared player container & corner coordinate resolution for video overlays (5% top, 4% side)
   const playerEl = resolvePlayerContainerElement(video);
   const playerMetrics =
     playerEl && playerEl !== video ? getVisiblePlayerRect(playerEl) : videoMetrics;
@@ -1589,65 +1612,125 @@ function positionBarOutsideVideo(video, bar) {
   }
   const playerRect = visibleRect.rawRect || videoRect;
 
-  bar.style.position = "fixed";
-  bar.style.display = "flex";
-
-  let effectiveCorner = extensionPrefs.watermarkCorner === "right" ? "right" : "left";
-  const occupiedTopCorner = resolveTopRightObstruction(video, playerRect);
-  if (occupiedTopCorner && occupiedTopCorner === effectiveCorner) {
-    effectiveCorner = effectiveCorner === "right" ? "left" : "right";
-  }
-
-  bar.__applyAppearance?.({
-    mode: styleMode,
-    isDark,
-    inward: true,
-    corner: effectiveCorner,
-  });
-
-  const defaultW = styleMode === "watermark" ? 32 : 152;
-  const defaultH = styleMode === "watermark" ? 32 : 26;
-  const barWidth = bar.__getSurfaceSize?.().width || bar.offsetWidth || defaultW;
-  const barHeight = bar.__getSurfaceSize?.().height || bar.offsetHeight || defaultH;
-  const topOffset = playerRect.height * 0.05;
-  const sideOffset = playerRect.width * 0.04;
-
-  // Strictly lock to the video player's own coordinates (never slide or clamp on scroll)
-  const rawTop = playerRect.top + topOffset;
-  const rawLeft =
-    effectiveCorner === "right"
-      ? playerRect.right - sideOffset - barWidth
-      : playerRect.left + sideOffset;
-
-  const clipRes = computeOverlayVisibleClip(
-    rawLeft,
-    rawTop,
-    barWidth,
-    barHeight,
-    visibleRect,
-    video,
-    playerEl,
-    playerRect
-  );
-
-  if (!clipRes.visible) {
+  // Hide when the video frame itself is scrolled completely outside the viewport
+  const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+  if (
+    playerRect.bottom < 24 ||
+    playerRect.top > vh - 24 ||
+    playerRect.right < 24 ||
+    playerRect.left > vw - 24
+  ) {
     bar.__closeTransientPopovers?.();
     bar.style.display = "none";
     return false;
   }
 
+  bar.style.position = "fixed";
+  bar.style.display = "flex";
+
+  const effectiveCorner = extensionPrefs.watermarkCorner === "right" ? "right" : "left";
+  const defaultW = styleMode === "watermark" ? 32 : 152;
+  const defaultH = styleMode === "watermark" ? 32 : 26;
+  const barWidth = bar.__getSurfaceSize?.().width || bar.offsetWidth || defaultW;
+  const barHeight = bar.__getSurfaceSize?.().height || bar.offsetHeight || defaultH;
+
+  const GAP = 6;
+  const horizontalMargin = 4;
+  let rawLeft =
+    effectiveCorner === "right" ? playerRect.right - barWidth : playerRect.left;
+  rawLeft = Math.max(horizontalMargin, Math.min(vw - barWidth - horizontalMargin, rawLeft));
+
+  const topSafeEdge = inFullscreen
+    ? 8
+    : playerRect.top < 180
+    ? getTopStickyHeaderBottom(rawLeft + barWidth / 2, playerRect.top)
+    : 4;
+  const barTopAbove = playerRect.top - barHeight - GAP;
+  const barTopBelow = playerRect.bottom + GAP;
+
+  let rawTop = barTopAbove;
+  let placement = "above";
+  let inward = false;
+
+  if (inFullscreen) {
+    // Fullscreen fallback: subtle corner pill inside top edge
+    placement = "fullscreen";
+    inward = true;
+    rawTop = Math.max(playerRect.top + 12, 12);
+    rawLeft =
+      effectiveCorner === "right"
+        ? Math.min(vw - barWidth - 12, playerRect.right - barWidth - 12)
+        : Math.max(12, playerRect.left + 12);
+  } else if (barTopAbove >= topSafeEdge) {
+    // Default: strictly outside and directly above the video frame
+    placement = "above";
+    inward = false;
+    rawTop = barTopAbove;
+  } else if (barTopBelow + barHeight <= vh - 4) {
+    // Fallback 1: no room above — place directly below the video frame (still outside)
+    placement = "below";
+    inward = false;
+    rawTop = barTopBelow;
+  } else {
+    // Fallback 2: viewport-filling video with no room above or below — subtle top inner corner
+    placement = "fallback-inset";
+    inward = true;
+    rawTop = Math.max(playerRect.top + 8, topSafeEdge + 2);
+    rawLeft =
+      effectiveCorner === "right"
+        ? Math.min(vw - barWidth - 8, playerRect.right - barWidth - 8)
+        : Math.max(8, playerRect.left + 8);
+  }
+
+  bar.setAttribute("data-fluxget-placement", placement);
+  bar.__applyAppearance?.({
+    mode: styleMode,
+    isDark,
+    inward,
+    corner: effectiveCorner,
+  });
+
+  // Only apply overlay clipping when actually rendered inside the video frame as a fallback
+  if (inward) {
+    const clipRes = computeOverlayVisibleClip(
+      rawLeft,
+      rawTop,
+      barWidth,
+      barHeight,
+      visibleRect,
+      video,
+      playerEl,
+      playerRect
+    );
+    if (!clipRes.visible) {
+      bar.__closeTransientPopovers?.();
+      bar.style.display = "none";
+      return false;
+    }
+    bar.__setClipInsets?.(
+      clipRes.clipTop,
+      clipRes.clipRight,
+      clipRes.clipBottom,
+      clipRes.clipLeft
+    );
+  } else {
+    bar.__setClipInsets?.(0, 0, 0, 0);
+  }
+
   bar.style.top = `${Math.round(rawTop)}px`;
   bar.style.left = `${Math.round(rawLeft)}px`;
   bar.style.transform = "none";
-  bar.__setClipInsets?.(
-    clipRes.clipTop,
-    clipRes.clipRight,
-    clipRes.clipBottom,
-    clipRes.clipLeft
-  );
 
   if (menu) {
-    menu.style.top = `${barHeight + 6}px`;
+    const openUpward = rawTop + barHeight + 220 > vh && rawTop > 220;
+    if (openUpward) {
+      menu.style.top = "auto";
+      menu.style.bottom = `${barHeight + 6}px`;
+    } else {
+      menu.style.bottom = "auto";
+      menu.style.top = `${barHeight + 6}px`;
+    }
     if (effectiveCorner === "right") {
       menu.style.right = "0";
       menu.style.left = "auto";
@@ -3404,91 +3487,118 @@ function attachVideoSnifferButtons() {
     }
   });
 
-  // Show the bar ONLY for the single top-priority active/opened/hovered video
+  // Support multiple eligible visible videos on the same page (capped for feed performance)
+  const MAX_SIMULTANEOUS_BARS = 12;
   eligible.sort((a, b) => b.score - a.score);
-  let chosenVideo = eligible.length > 0 ? eligible[0].video : null;
-  if (!chosenVideo && (IS_TIKTOK || IS_RUSSIAN_SITE || (ON_PLATFORM && DEDICATED_VIDEO_ROUTE_REGEX.test(window.location.href)))) {
-    chosenVideo = pickLargestVisibleVideo(videos);
+  let chosenVideos = eligible.slice(0, MAX_SIMULTANEOUS_BARS).map((e) => e.video);
+  if (
+    chosenVideos.length === 0 &&
+    (IS_TIKTOK || IS_RUSSIAN_SITE || (ON_PLATFORM && DEDICATED_VIDEO_ROUTE_REGEX.test(window.location.href)))
+  ) {
+    const largest = pickLargestVisibleVideo(videos);
+    if (largest) chosenVideos = [largest];
   }
 
-  const chosenPlayerEl = chosenVideo ? resolvePlayerContainerElement(chosenVideo) : null;
-
-  if (videoResizeObserver && chosenVideo !== observedResizeVideo) {
-    if (observedResizeVideo) {
-      try {
-        videoResizeObserver.unobserve(observedResizeVideo);
-      } catch {}
-    }
-    observedResizeVideo = chosenVideo;
-    if (chosenVideo) {
-      try {
-        videoResizeObserver.observe(chosenVideo);
-      } catch {}
+  // If a video is currently fullscreen, only show its bar inside the fullscreen element
+  if (document.fullscreenElement) {
+    const fsVideos = chosenVideos.filter((v) => isVideoAllowedInFullscreen(v));
+    if (fsVideos.length > 0) {
+      chosenVideos = fsVideos.slice(0, 1);
     }
   }
 
-  const nextResizePlayer = chosenPlayerEl && chosenPlayerEl !== chosenVideo ? chosenPlayerEl : null;
-  if (videoResizeObserver && nextResizePlayer !== observedResizePlayer) {
-    if (observedResizePlayer) {
-      try {
-        videoResizeObserver.unobserve(observedResizePlayer);
-      } catch {}
+  // Keep ResizeObserver synchronized across all active videos and player containers
+  if (videoResizeObserver) {
+    const nextObserved = new Set();
+    for (const v of chosenVideos) {
+      nextObserved.add(v);
+      const p = resolvePlayerContainerElement(v);
+      if (p && p !== v) nextObserved.add(p);
     }
-    observedResizePlayer = nextResizePlayer;
-    if (nextResizePlayer) {
-      try {
-        videoResizeObserver.observe(nextResizePlayer);
-      } catch {}
+    for (const el of Array.from(observedResizeElements)) {
+      if (!nextObserved.has(el) || !el.isConnected) {
+        try {
+          videoResizeObserver.unobserve(el);
+        } catch {}
+        observedResizeElements.delete(el);
+      }
+    }
+    for (const el of nextObserved) {
+      if (!observedResizeElements.has(el) && el.isConnected) {
+        try {
+          videoResizeObserver.observe(el);
+        } catch {}
+        observedResizeElements.add(el);
+      }
     }
   }
 
-  if (!chosenVideo) {
+  if (chosenVideos.length === 0) {
     clearFloatingDownloadBars();
     return;
   }
 
-  const activeContainer = chosenPlayerEl || getVideoContainer(chosenVideo);
-  let bar =
-    attachedBars.get(chosenVideo) ||
-    (activeContainer ? containerBars.get(activeContainer) : null) ||
-    activeFloatingBar;
+  const keepBars = new Set();
+  const usedContainers = new Set();
+  let primaryBar = null;
 
-  if (bar && bar.__isDestroyed?.()) {
-    bar = null;
+  for (const video of chosenVideos) {
+    const playerEl = resolvePlayerContainerElement(video);
+    const activeContainer = playerEl || getVideoContainer(video);
+    // Avoid placing two duplicate bars on the exact same player container
+    if (activeContainer && usedContainers.has(activeContainer)) {
+      continue;
+    }
+    if (activeContainer) usedContainers.add(activeContainer);
+
+    let bar =
+      attachedBars.get(video) ||
+      (activeContainer ? containerBars.get(activeContainer) : null) ||
+      null;
+
+    if (bar && bar.__isDestroyed?.()) {
+      bar = null;
+    }
+    if (bar && keepBars.has(bar)) {
+      bar = null;
+    }
+
+    if (!bar) {
+      bar = createNonIntrusiveVideoBar(video);
+    } else if (typeof bar.__setVideo === "function") {
+      bar.__setVideo(video);
+    }
+
+    const mountHost =
+      ensureFloatingBarPortal(video) ||
+      (document.fullscreenElement && isVideoAllowedInFullscreen(video)
+        ? document.fullscreenElement
+        : document.documentElement || document.body);
+    if (bar.parentElement !== mountHost) {
+      mountHost.appendChild(bar);
+    }
+
+    attachedBars.set(video, bar);
+    if (activeContainer) containerBars.set(activeContainer, bar);
+    keepBars.add(bar);
+    if (!primaryBar) primaryBar = bar;
+
+    positionBarOutsideVideo(video, bar);
   }
 
-  if (!bar) {
-    bar = createNonIntrusiveVideoBar(chosenVideo);
-  } else if (typeof bar.__setVideo === "function") {
-    bar.__setVideo(chosenVideo);
-  }
+  activeFloatingBar = primaryBar;
 
-  const mountHost =
-    ensureFloatingBarPortal(chosenVideo) ||
-    (document.fullscreenElement && isVideoAllowedInFullscreen(chosenVideo)
-      ? document.fullscreenElement
-      : document.documentElement || document.body);
-  if (bar.parentElement !== mountHost) {
-    mountHost.appendChild(bar);
-  }
-
-  attachedBars.set(chosenVideo, bar);
-  if (activeContainer) containerBars.set(activeContainer, bar);
-  activeFloatingBar = bar;
-
-  // Enforce strictly ONE active floating bar in the DOM (remove all orphaned/inactive bars immediately)
+  // Destroy only bars whose videos are no longer in the active visible set
   for (const otherBar of Array.from(trackedFloatingBars)) {
-    if (otherBar !== bar) {
+    if (!keepBars.has(otherBar)) {
       destroyFloatingBar(otherBar);
     }
   }
   document.querySelectorAll(".fluxget-external-bar").forEach((el) => {
-    if (el !== bar) {
+    if (!keepBars.has(el)) {
       destroyFloatingBar(el);
     }
   });
-
-  positionBarOutsideVideo(chosenVideo, bar);
 }
 
 let repositionScheduled = false;
@@ -3764,7 +3874,7 @@ setInterval(() => {
   if (IS_TIKTOK || IS_RUSSIAN_SITE || activeFloatingBar || document.querySelector("video")) {
     scheduleReposition();
   }
-}, 250);
+}, 500);
 try {
   window.postMessage({ __fluxgetFlushManifests: true, __fluxgetNonce: PAGE_NONCE }, "*");
 } catch {}

@@ -5526,7 +5526,7 @@ async fn mini_drag_end(app: AppHandle, cancelled: Option<bool>) -> Result<Value,
     };
 
     let metrics = compute_dismiss_and_snap_for_monitor(
-        state.inner(),
+        &state,
         &mon,
         win_x,
         win_y,
@@ -5685,7 +5685,7 @@ fn enforce_minimized_edge_for_win(
 async fn mini_window_enforce_minimized_edge(app: AppHandle) -> Result<bool, String> {
     let state = app.state::<Arc<AppState>>().inner().clone();
     if let Some(win) = app.get_webview_window("popup-mini") {
-        return Ok(enforce_minimized_edge_for_win(&app, &state, &win));
+        return enforce_minimized_edge_for_win(&app, &state, &win);
     }
     Ok(false)
 }

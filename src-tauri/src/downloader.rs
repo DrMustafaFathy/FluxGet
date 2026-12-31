@@ -3312,7 +3312,7 @@ pub fn start_native_download_cmd(
                 preferred
             }
 
-            let mut handles = Vec::with_capacity(workers);
+            let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::with_capacity(workers);
             for w_idx in 0..workers {
                 let preferred_ip = if active_ifaces.is_empty() {
                     None
@@ -3584,7 +3584,6 @@ pub fn start_native_download_cmd(
                             }
                         }
                     }
-                    Ok(())
                 }));
             }
 

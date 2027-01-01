@@ -287,21 +287,6 @@ export async function initDesktopBridge(): Promise<void> {
     fetchTorrentMetadata: (sourceUri: string) =>
       invoke("torrent_fetch_metadata", { sourceUri }),
 
-    getDiagnosticsLogs: (maxBytes?: number) =>
-      invoke<string>("diagnostics_get_logs", { maxBytes: maxBytes ?? 65536 }),
-
-    getDiagnosticsLogPath: () =>
-      invoke<string>("diagnostics_get_log_path"),
-
-    clearDiagnosticsLogs: () =>
-      invoke<boolean>("diagnostics_clear_logs"),
-
-    checkFreeDiskSpace: (path: string, requiredBytes: number) =>
-      invoke<{ ok: boolean; availableBytes?: number | null; error?: string }>(
-        "disk_check_free_space",
-        { path, requiredBytes }
-      ),
-
     setMiniWindowSnapshot: (snapshot) =>
       invoke<boolean>("mini_window_set_snapshot", { snapshot }),
 

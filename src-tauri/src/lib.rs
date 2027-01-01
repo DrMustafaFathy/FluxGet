@@ -1,7 +1,5 @@
-mod aria2_rpc;
 mod blocklist;
 mod bridge;
-mod diagnostics;
 mod downloader;
 mod hls;
 mod state;
@@ -921,75 +919,28 @@ if (Test-Path $exe) {{
 }
 
 #[tauri::command]
-async fn app_present_window(app: AppHandle) -> bool {
-    let app_m = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        present_main_window(&app_m);
-    });
+fn app_present_window(app: AppHandle) -> bool {
+    present_main_window(&app);
     true
 }
 
 #[tauri::command]
-async fn app_quit(app: AppHandle) -> bool {
-    let state = app.state::<Arc<AppState>>().inner().clone();
+fn app_quit(app: AppHandle, state: TauriState<'_, Arc<AppState>>) -> bool {
     state.is_quitting.store(true, Ordering::Relaxed);
-    diagnostics::log_event("INFO", "app", "Quit requested via UI");
-    let app_c = app.clone();
-    std::thread::spawn(move || {
-        state.shutdown_all_processes();
-        state.flush_store_sync();
-        app_c.exit(0);
-    });
+    state.shutdown_all_processes();
+    state.flush_store_sync();
+    app.exit(0);
     true
 }
 
 #[tauri::command]
-async fn app_open_extension_folder(app: AppHandle) -> bool {
+fn app_open_extension_folder(app: AppHandle) -> bool {
     let dir = resolve_extension_folder(&app);
-    tokio::task::spawn_blocking(move || {
-        if dir.exists() {
-            open_path_os(&dir.to_string_lossy())
-        } else {
-            false
-        }
-    })
-    .await
-    .unwrap_or(false)
-}
-
-#[tauri::command]
-async fn diagnostics_get_logs(max_bytes: Option<usize>) -> String {
-    let limit = max_bytes.unwrap_or(64 * 1024);
-    tokio::task::spawn_blocking(move || diagnostics::read_recent_logs(limit))
-        .await
-        .unwrap_or_default()
-}
-
-#[tauri::command]
-async fn diagnostics_get_log_path() -> String {
-    tokio::task::spawn_blocking(|| diagnostics::log_file_path().to_string_lossy().to_string())
-        .await
-        .unwrap_or_default()
-}
-
-#[tauri::command]
-async fn diagnostics_clear_logs() -> bool {
-    tokio::task::spawn_blocking(diagnostics::clear_logs)
-        .await
-        .unwrap_or(false)
-}
-
-#[tauri::command]
-async fn disk_check_free_space(path: String, required_bytes: u64) -> Value {
-    tokio::task::spawn_blocking(move || {
-        let p = PathBuf::from(&path);
-        match diagnostics::check_free_disk_space(&p, required_bytes) {
-            Ok(avail) => json!({ "ok": true, "availableBytes": avail }),
-            Err(err) => json!({ "ok": false, "error": err }),
-        }
-    })
-    .await
-    .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
+    if dir.exists() {
+        open_path_os(&dir.to_string_lossy())
+    } else {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1307,25 +1258,19 @@ fn detect_installed_browsers_internal() -> Vec<DetectedBrowserInfo> {
 }
 
 #[tauri::command]
-async fn app_detect_browsers(app: AppHandle) -> Value {
-    let state = app.state::<Arc<AppState>>().inner().clone();
-    let app_c = app.clone();
-    tokio::task::spawn_blocking(move || {
-        let ext_dir = clean_extension_dir_string(&app_c);
-        let connected = state.get_connected_browsers();
-        let mut browsers = detect_installed_browsers_internal();
-        for b in &mut browsers {
-            if connected.iter().any(|c| c.eq_ignore_ascii_case(&b.id)) {
-                b.extension_installed = true;
-            }
+fn app_detect_browsers(app: AppHandle, state: TauriState<'_, Arc<AppState>>) -> Value {
+    let ext_dir = clean_extension_dir_string(&app);
+    let connected = state.get_connected_browsers();
+    let mut browsers = detect_installed_browsers_internal();
+    for b in &mut browsers {
+        if connected.iter().any(|c| c.eq_ignore_ascii_case(&b.id)) {
+            b.extension_installed = true;
         }
-        json!({
-            "extensionDir": ext_dir,
-            "browsers": browsers,
-        })
+    }
+    json!({
+        "extensionDir": ext_dir,
+        "browsers": browsers,
     })
-    .await
-    .unwrap_or_else(|_| json!({ "extensionDir": "", "browsers": [] }))
 }
 
 fn open_or_update_ext_helper_window(app: &AppHandle, browser_id: &str) -> Result<(), String> {
@@ -1502,13 +1447,9 @@ async fn app_launch_extension_setup(
 }
 
 #[tauri::command]
-async fn ext_helper_close(app: AppHandle) -> bool {
+fn ext_helper_close(app: AppHandle) -> bool {
     if let Some(win) = app.get_webview_window("popup-ext-helper") {
-        // Delay close off the synchronous WebView2 IPC stack to avoid re-entrancy freezes.
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(16)).await;
-            let _ = win.close();
-        });
+        let _ = win.close();
         return true;
     }
     false
@@ -1689,84 +1630,74 @@ fn register_fluxget_protocol_keys(set_direct_classes: bool, clear_user_choice: b
 }
 
 #[tauri::command]
-async fn app_check_magnet_handler() -> Value {
-    tokio::task::spawn_blocking(check_magnet_handler_internal)
-        .await
-        .unwrap_or_else(|_| json!({ "isDefault": false, "currentHandler": "", "hasUserChoiceLock": false }))
+fn app_check_magnet_handler() -> Value {
+    check_magnet_handler_internal()
 }
 
 #[tauri::command]
-async fn app_register_magnet_handler() -> Value {
-    tokio::task::spawn_blocking(|| {
-        register_fluxget_protocol_keys(true, true);
-        let status = check_magnet_handler_internal();
-        let is_def = status.get("isDefault").and_then(|v| v.as_bool()).unwrap_or(false);
-        let current = status
-            .get("currentHandler")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let locked = status
-            .get("hasUserChoiceLock")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        json!({
-            "ok": true,
-            "isDefault": is_def,
-            "currentHandler": current,
-            "hasUserChoiceLock": locked,
-            "needsWindowsDefaultPick": locked && !is_def,
-        })
+fn app_register_magnet_handler() -> Value {
+    register_fluxget_protocol_keys(true, true);
+    let status = check_magnet_handler_internal();
+    let is_def = status.get("isDefault").and_then(|v| v.as_bool()).unwrap_or(false);
+    let current = status
+        .get("currentHandler")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let locked = status
+        .get("hasUserChoiceLock")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    json!({
+        "ok": true,
+        "isDefault": is_def,
+        "currentHandler": current,
+        "hasUserChoiceLock": locked,
+        "needsWindowsDefaultPick": locked && !is_def,
     })
-    .await
-    .unwrap_or_else(|_| json!({ "ok": false }))
 }
 
 #[tauri::command]
-async fn app_unregister_magnet_handler() -> Value {
-    tokio::task::spawn_blocking(|| {
-        #[cfg(target_os = "windows")]
-        {
-            let _ = hidden_reg_output(&["delete", r"HKCU\Software\Classes\magnet", "/f"]);
-            if let Some(torrent_prog) = query_reg_value(r"HKCU\Software\Classes\.torrent", None) {
-                if torrent_prog.to_ascii_lowercase().contains("fluxget") {
-                    let _ = hidden_reg_output(&["delete", r"HKCU\Software\Classes\.torrent", "/f"]);
-                }
-            }
-            if let Some(prog_id) = query_reg_value(
-                r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\magnet\UserChoice",
-                Some("ProgId"),
-            ) {
-                if prog_id.to_ascii_lowercase().contains("fluxget") {
-                    let _ = hidden_reg_output(&[
-                        "delete",
-                        r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\magnet\UserChoice",
-                        "/f",
-                    ]);
-                }
+fn app_unregister_magnet_handler() -> Value {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = hidden_reg_output(&["delete", r"HKCU\Software\Classes\magnet", "/f"]);
+        if let Some(torrent_prog) = query_reg_value(r"HKCU\Software\Classes\.torrent", None) {
+            if torrent_prog.to_ascii_lowercase().contains("fluxget") {
+                let _ = hidden_reg_output(&["delete", r"HKCU\Software\Classes\.torrent", "/f"]);
             }
         }
-        let status = check_magnet_handler_internal();
-        let is_def = status.get("isDefault").and_then(|v| v.as_bool()).unwrap_or(false);
-        let current = status
-            .get("currentHandler")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let locked = status
-            .get("hasUserChoiceLock")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        json!({
-            "ok": true,
-            "isDefault": is_def,
-            "currentHandler": current,
-            "hasUserChoiceLock": locked,
-            "needsWindowsDefaultPick": is_def,
-        })
+        if let Some(prog_id) = query_reg_value(
+            r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\magnet\UserChoice",
+            Some("ProgId"),
+        ) {
+            if prog_id.to_ascii_lowercase().contains("fluxget") {
+                let _ = hidden_reg_output(&[
+                    "delete",
+                    r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\magnet\UserChoice",
+                    "/f",
+                ]);
+            }
+        }
+    }
+    let status = check_magnet_handler_internal();
+    let is_def = status.get("isDefault").and_then(|v| v.as_bool()).unwrap_or(false);
+    let current = status
+        .get("currentHandler")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let locked = status
+        .get("hasUserChoiceLock")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    json!({
+        "ok": true,
+        "isDefault": is_def,
+        "currentHandler": current,
+        "hasUserChoiceLock": locked,
+        "needsWindowsDefaultPick": is_def,
     })
-    .await
-    .unwrap_or_else(|_| json!({ "ok": false }))
 }
 
 #[tauri::command]
@@ -1787,62 +1718,54 @@ fn app_open_default_apps() -> bool {
 }
 
 #[tauri::command]
-async fn app_get_autostart() -> bool {
-    tokio::task::spawn_blocking(|| {
-        #[cfg(target_os = "windows")]
-        {
-            return query_reg_value(
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                Some("FluxGet"),
-            )
-            .is_some();
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            false
-        }
-    })
-    .await
-    .unwrap_or(false)
+fn app_get_autostart() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        return query_reg_value(
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            Some("FluxGet"),
+        )
+        .is_some();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
 }
 
 #[tauri::command]
-async fn app_set_autostart(enabled: bool) -> bool {
-    tokio::task::spawn_blocking(move || {
-        #[cfg(target_os = "windows")]
-        {
-            const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-            if enabled {
-                let Ok(exe_path) = std::env::current_exe() else {
-                    return false;
-                };
-                let cmd_val = format!("\"{}\" --startup", exe_path.to_string_lossy());
-                return hidden_reg_output(&[
-                    "add",
-                    RUN_KEY,
-                    "/v",
-                    "FluxGet",
-                    "/t",
-                    "REG_SZ",
-                    "/d",
-                    &cmd_val,
-                    "/f",
-                ])
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-            } else {
-                let _ = hidden_reg_output(&["delete", RUN_KEY, "/v", "FluxGet", "/f"]);
-                return query_reg_value(RUN_KEY, Some("FluxGet")).is_none();
-            }
+fn app_set_autostart(enabled: bool) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        if enabled {
+            let Ok(exe_path) = std::env::current_exe() else {
+                return false;
+            };
+            let cmd_val = format!("\"{}\" --startup", exe_path.to_string_lossy());
+            return hidden_reg_output(&[
+                "add",
+                RUN_KEY,
+                "/v",
+                "FluxGet",
+                "/t",
+                "REG_SZ",
+                "/d",
+                &cmd_val,
+                "/f",
+            ])
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        } else {
+            let _ = hidden_reg_output(&["delete", RUN_KEY, "/v", "FluxGet", "/f"]);
+            return query_reg_value(RUN_KEY, Some("FluxGet")).is_none();
         }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = enabled;
-            false
-        }
-    })
-    .await
-    .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
+        false
+    }
 }
 
 fn ensure_autostart_startup_arg() {
@@ -1932,17 +1855,13 @@ fn handle_cli_launch_args(
 }
 
 #[tauri::command]
-async fn app_notify(app: AppHandle, title: Option<String>, body: Option<String>) -> bool {
-    tokio::task::spawn_blocking(move || {
-        app.notification()
-            .builder()
-            .title(title.unwrap_or_else(|| "FluxGet".to_string()))
-            .body(body.unwrap_or_default())
-            .show()
-            .is_ok()
-    })
-    .await
-    .unwrap_or(false)
+fn app_notify(app: AppHandle, title: Option<String>, body: Option<String>) -> bool {
+    app.notification()
+        .builder()
+        .title(title.unwrap_or_else(|| "FluxGet".to_string()))
+        .body(body.unwrap_or_default())
+        .show()
+        .is_ok()
 }
 
 #[derive(Deserialize)]
@@ -2002,10 +1921,8 @@ async fn ytdlp_extract(app: AppHandle, url: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
-async fn net_get_interfaces() -> Vec<crate::state::NetworkInterfaceInfo> {
-    tokio::task::spawn_blocking(get_active_network_interfaces)
-        .await
-        .unwrap_or_default()
+fn net_get_interfaces() -> Vec<crate::state::NetworkInterfaceInfo> {
+    get_active_network_interfaces()
 }
 
 #[cfg(windows)]
@@ -2042,29 +1959,25 @@ fn query_wcm_minimize_connections() -> Option<u32> {
 }
 
 #[tauri::command]
-async fn net_check_simultaneous_connections() -> Value {
-    tokio::task::spawn_blocking(|| {
-        #[cfg(windows)]
-        {
-            let raw = query_wcm_minimize_connections();
-            let is_fixed = raw == Some(0);
-            return json!({
-                "supported": true,
-                "isFixed": is_fixed,
-                "rawValue": raw,
-            });
-        }
-        #[cfg(not(windows))]
-        {
-            json!({
-                "supported": false,
-                "isFixed": true,
-                "rawValue": Value::Null,
-            })
-        }
-    })
-    .await
-    .unwrap_or_else(|_| json!({ "supported": false, "isFixed": true, "rawValue": Value::Null }))
+fn net_check_simultaneous_connections() -> Value {
+    #[cfg(windows)]
+    {
+        let raw = query_wcm_minimize_connections();
+        let is_fixed = raw == Some(0);
+        return json!({
+            "supported": true,
+            "isFixed": is_fixed,
+            "rawValue": raw,
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        json!({
+            "supported": false,
+            "isFixed": true,
+            "rawValue": Value::Null,
+        })
+    }
 }
 
 #[cfg(windows)]
@@ -2221,33 +2134,34 @@ async fn net_probe_url(
 }
 
 #[tauri::command]
-async fn download_start(app: AppHandle, params: StartNativeDownloadParams) -> Value {
-    let state = app.state::<Arc<AppState>>().inner().clone();
-    start_native_download_cmd(app, state, params)
+fn download_start(
+    app: AppHandle,
+    state: TauriState<'_, Arc<AppState>>,
+    params: StartNativeDownloadParams,
+) -> Value {
+    start_native_download_cmd(app, state.inner().clone(), params)
 }
 
 #[tauri::command]
-async fn download_update_params(app: AppHandle, params: UpdateDownloadParams) -> bool {
-    let state = app.state::<Arc<AppState>>().inner().clone();
-    tokio::task::spawn_blocking(move || update_download_params_cmd(&state, params))
-        .await
-        .unwrap_or(false)
+fn download_update_params(
+    state: TauriState<'_, Arc<AppState>>,
+    params: UpdateDownloadParams,
+) -> bool {
+    update_download_params_cmd(state.inner(), params)
 }
 
 #[tauri::command]
-async fn download_pause(app: AppHandle, task_id: String) -> bool {
-    let state = app.state::<Arc<AppState>>().inner().clone();
-    tokio::task::spawn_blocking(move || pause_native_download_cmd(&app, &state, &task_id))
-        .await
-        .unwrap_or(false)
+fn download_pause(
+    app: AppHandle,
+    state: TauriState<'_, Arc<AppState>>,
+    task_id: String,
+) -> bool {
+    pause_native_download_cmd(&app, state.inner(), &task_id)
 }
 
 #[tauri::command]
-async fn download_cancel(app: AppHandle, task_id: String) -> bool {
-    let state = app.state::<Arc<AppState>>().inner().clone();
-    tokio::task::spawn_blocking(move || cancel_native_download_cmd(&state, &task_id))
-        .await
-        .unwrap_or(false)
+fn download_cancel(state: TauriState<'_, Arc<AppState>>, task_id: String) -> bool {
+    cancel_native_download_cmd(state.inner(), &task_id)
 }
 
 #[tauri::command]
@@ -2267,11 +2181,8 @@ async fn torrent_start(
 }
 
 #[tauri::command]
-async fn torrent_stop(app: AppHandle, task_id: String) -> bool {
-    let state = app.state::<Arc<AppState>>().inner().clone();
-    tokio::task::spawn_blocking(move || stop_torrent_download_cmd(&state, &task_id))
-        .await
-        .unwrap_or(false)
+fn torrent_stop(state: TauriState<'_, Arc<AppState>>, task_id: String) -> bool {
+    stop_torrent_download_cmd(state.inner(), &task_id)
 }
 
 #[tauri::command]
@@ -2524,82 +2435,83 @@ fn open_downloaded_file(file_path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn shell_open_file(file_path: String) -> bool {
-    tokio::task::spawn_blocking(move || open_downloaded_file(file_path).is_ok())
-        .await
-        .unwrap_or(false)
+fn shell_open_file(
+    _app: AppHandle,
+    _state: TauriState<'_, Arc<AppState>>,
+    file_path: String,
+) -> bool {
+    open_downloaded_file(file_path).is_ok()
 }
 
 #[tauri::command]
-async fn shell_open_folder(app: AppHandle, file_path: String) -> bool {
-    let state = app.state::<Arc<AppState>>().inner().clone();
-    tokio::task::spawn_blocking(move || {
-        let trimmed = file_path.trim();
-        if trimmed.is_empty() {
+fn shell_open_folder(
+    app: AppHandle,
+    state: TauriState<'_, Arc<AppState>>,
+    file_path: String,
+) -> bool {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let (download_roots, temp_roots) = configured_storage_roots(&app, state.inner());
+    let mut allowed_roots = download_roots;
+    allowed_roots.extend(temp_roots);
+
+    let pb = PathBuf::from(trimmed);
+    if pb.exists() {
+        let Ok(canon) = std::fs::canonicalize(&pb) else {
+            return false;
+        };
+        if !is_within_or_equal_any(&canon, &allowed_roots) {
             return false;
         }
-        let (download_roots, temp_roots) = configured_storage_roots(&app, &state);
-        let mut allowed_roots = download_roots;
-        allowed_roots.extend(temp_roots);
-
-        let pb = PathBuf::from(trimmed);
-        if pb.exists() {
-            let Ok(canon) = std::fs::canonicalize(&pb) else {
+        let clean = strip_verbatim_prefix(&canon);
+        let clean_str = clean.to_string_lossy().to_string();
+        if clean_str.starts_with('-') {
+            return false;
+        }
+        if canon.is_dir() {
+            return open_path_os(&clean_str);
+        }
+        #[cfg(windows)]
+        {
+            return std::process::Command::new("explorer")
+                .args(["/select,", &clean_str])
+                .spawn()
+                .is_ok();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            return std::process::Command::new("open")
+                .args(["-R", &clean_str])
+                .spawn()
+                .is_ok();
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            if let Some(parent) = clean.parent() {
+                return open_path_os(&parent.to_string_lossy());
+            }
+            return false;
+        }
+    }
+    if let Some(parent) = pb.parent() {
+        if parent.exists() {
+            let Ok(canon_parent) = std::fs::canonicalize(parent) else {
                 return false;
             };
-            if !is_within_or_equal_any(&canon, &allowed_roots) {
+            if !is_within_or_equal_any(&canon_parent, &allowed_roots) {
                 return false;
             }
-            let clean = strip_verbatim_prefix(&canon);
-            let clean_str = clean.to_string_lossy().to_string();
+            let clean_parent = strip_verbatim_prefix(&canon_parent);
+            let clean_str = clean_parent.to_string_lossy().to_string();
             if clean_str.starts_with('-') {
                 return false;
             }
-            if canon.is_dir() {
-                return open_path_os(&clean_str);
-            }
-            #[cfg(windows)]
-            {
-                return std::process::Command::new("explorer")
-                    .args(["/select,", &clean_str])
-                    .spawn()
-                    .is_ok();
-            }
-            #[cfg(target_os = "macos")]
-            {
-                return std::process::Command::new("open")
-                    .args(["-R", &clean_str])
-                    .spawn()
-                    .is_ok();
-            }
-            #[cfg(all(unix, not(target_os = "macos")))]
-            {
-                if let Some(parent) = clean.parent() {
-                    return open_path_os(&parent.to_string_lossy());
-                }
-                return false;
-            }
+            return open_path_os(&clean_str);
         }
-        if let Some(parent) = pb.parent() {
-            if parent.exists() {
-                let Ok(canon_parent) = std::fs::canonicalize(parent) else {
-                    return false;
-                };
-                if !is_within_or_equal_any(&canon_parent, &allowed_roots) {
-                    return false;
-                }
-                let clean_parent = strip_verbatim_prefix(&canon_parent);
-                let clean_str = clean_parent.to_string_lossy().to_string();
-                if clean_str.starts_with('-') {
-                    return false;
-                }
-                return open_path_os(&clean_str);
-            }
-        }
-        false
-    })
-    .await
-    .unwrap_or(false)
+    }
+    false
 }
 
 async fn remove_file_with_retry(path: &Path) -> bool {
@@ -2810,45 +2722,41 @@ async fn shell_delete_task_files(
 }
 
 #[tauri::command]
-async fn shell_check_file_exists(file_path: String) -> Value {
-    tokio::task::spawn_blocking(move || {
-        let trimmed = file_path.trim();
-        if trimmed.is_empty() {
-            return json!({
-                "exists": false,
-                "isDir": false,
-                "sizeBytes": 0,
-                "suggestedPath": "",
-                "suggestedFileName": "",
-            });
-        }
-        let pb = PathBuf::from(trimmed);
-        let exists = pb.exists();
-        let is_dir = pb.is_dir();
-        let size_bytes = if pb.is_file() {
-            std::fs::metadata(&pb).map(|m| m.len()).unwrap_or(0)
-        } else {
-            0
-        };
-        let suggested = unique_non_colliding_path(&pb);
-        let suggested_name = suggested
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        json!({
-            "exists": exists,
-            "isDir": is_dir,
-            "sizeBytes": size_bytes,
-            "suggestedPath": suggested.to_string_lossy(),
-            "suggestedFileName": suggested_name,
-        })
+fn shell_check_file_exists(file_path: String) -> Value {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() {
+        return json!({
+            "exists": false,
+            "isDir": false,
+            "sizeBytes": 0,
+            "suggestedPath": "",
+            "suggestedFileName": "",
+        });
+    }
+    let pb = PathBuf::from(trimmed);
+    let exists = pb.exists();
+    let is_dir = pb.is_dir();
+    let size_bytes = if pb.is_file() {
+        std::fs::metadata(&pb).map(|m| m.len()).unwrap_or(0)
+    } else {
+        0
+    };
+    let suggested = unique_non_colliding_path(&pb);
+    let suggested_name = suggested
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    json!({
+        "exists": exists,
+        "isDir": is_dir,
+        "sizeBytes": size_bytes,
+        "suggestedPath": suggested.to_string_lossy(),
+        "suggestedFileName": suggested_name,
     })
-    .await
-    .unwrap_or_else(|_| json!({ "exists": false, "isDir": false, "sizeBytes": 0, "suggestedPath": "", "suggestedFileName": "" }))
 }
 
 #[tauri::command]
-async fn system_post_action(action: String) -> bool {
+fn system_post_action(action: String) -> bool {
     match action.as_str() {
         "sleep" => {
             #[cfg(windows)]
@@ -2905,25 +2813,17 @@ async fn system_post_action(action: String) -> bool {
 }
 
 #[tauri::command]
-async fn clipboard_read_text() -> String {
-    tokio::task::spawn_blocking(|| {
-        arboard::Clipboard::new()
-            .and_then(|mut cb| cb.get_text())
-            .unwrap_or_default()
-    })
-    .await
-    .unwrap_or_default()
+fn clipboard_read_text() -> String {
+    arboard::Clipboard::new()
+        .and_then(|mut cb| cb.get_text())
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-async fn clipboard_write_text(text: String) -> bool {
-    tokio::task::spawn_blocking(move || {
-        arboard::Clipboard::new()
-            .and_then(|mut cb| cb.set_text(text))
-            .is_ok()
-    })
-    .await
-    .unwrap_or(false)
+fn clipboard_write_text(text: String) -> bool {
+    arboard::Clipboard::new()
+        .and_then(|mut cb| cb.set_text(text))
+        .is_ok()
 }
 
 fn apply_window_vibrancy(window: &WebviewWindow, dark: bool) {
@@ -2954,16 +2854,18 @@ fn apply_window_vibrancy(window: &WebviewWindow, dark: bool) {
 }
 
 #[tauri::command]
-async fn window_set_theme(app: AppHandle, dark: bool, language: Option<String>) -> bool {
-    let state = app.state::<Arc<AppState>>().inner().clone();
+fn window_set_theme(
+    app: AppHandle,
+    state: TauriState<'_, Arc<AppState>>,
+    dark: bool,
+    language: Option<String>,
+) -> bool {
     state.popup_theme_dark.store(dark, Ordering::Relaxed);
-    let updated = app.get_webview_window("main").is_some();
-    let app_m = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if let Some(window) = app_m.get_webview_window("main") {
-            apply_window_vibrancy(&window, dark);
-        }
-    });
+    let mut updated = false;
+    if let Some(window) = app.get_webview_window("main") {
+        apply_window_vibrancy(&window, dark);
+        updated = true;
+    }
     let _ = app.emit(
         "app:theme-changed",
         json!({
@@ -4703,8 +4605,7 @@ fn mini_window_get_snapshot(state: TauriState<'_, Arc<AppState>>) -> Value {
 }
 
 #[tauri::command]
-async fn mini_window_get_active_state(app: AppHandle) -> Value {
-    let state = app.state::<Arc<AppState>>().inner().clone();
+fn mini_window_get_active_state(app: AppHandle, state: TauriState<'_, Arc<AppState>>) -> Value {
     let current = state
         .mini_snapshot
         .lock()
@@ -4781,9 +4682,16 @@ async fn mini_window_ready(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-async fn mini_window_set_minimized(app: AppHandle, minimized: bool) -> bool {
-    let state = app.state::<Arc<AppState>>().inner().clone();
+fn mini_window_set_minimized(
+    app: AppHandle,
+    state: TauriState<'_, Arc<AppState>>,
+    minimized: bool,
+) -> bool {
     MINI_CUSTOM_DRAG_ACTIVE.store(false, Ordering::Release);
+    if !minimized {
+        MINI_GLIDE_ACTIVE.store(false, Ordering::Release);
+        hide_mini_dismiss_overlay(&app);
+    }
     state.mini_is_minimized.store(minimized, Ordering::Release);
     if let Ok(mut geo) = state.mini_popup_geo.lock() {
         geo.is_minimized = minimized;
@@ -4791,22 +4699,15 @@ async fn mini_window_set_minimized(app: AppHandle, minimized: bool) -> bool {
     if let Ok(mut hit) = state.mini_hit_state.lock() {
         hit.is_minimized = minimized;
     }
-    let app_m = app.clone();
-    let _ = app.run_on_main_thread(move || {
+    if let Some(win) = app.get_webview_window("popup-mini") {
         if !minimized {
-            MINI_GLIDE_ACTIVE.store(false, Ordering::Release);
-            hide_mini_dismiss_overlay(&app_m);
+            let _ = clamp_mini_popup_to_work_area(&app, state.inner(), &win);
+        } else {
+            let _ = enforce_minimized_edge_for_win(&app, state.inner(), &win);
         }
-        if let Some(win) = app_m.get_webview_window("popup-mini") {
-            if !minimized {
-                let _ = clamp_mini_popup_to_work_area(&app_m, &state, &win);
-            } else {
-                let _ = enforce_minimized_edge_for_win(&app_m, &state, &win);
-            }
-        }
-        #[cfg(target_os = "windows")]
-        evaluate_mini_click_through(&app_m, &state);
-    });
+    }
+    #[cfg(target_os = "windows")]
+    evaluate_mini_click_through(&app, state.inner());
     true
 }
 
@@ -4834,14 +4735,14 @@ async fn mini_window_clamp_bounds(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-async fn set_mini_window_hit_rect(
+fn set_mini_window_hit_rect(
     app: AppHandle,
+    state: TauriState<'_, Arc<AppState>>,
     x: f64,
     y: f64,
     width: f64,
     height: f64,
 ) -> bool {
-    let state = app.state::<Arc<AppState>>().inner().clone();
     if let Ok(mut s) = state.mini_hit_state.lock() {
         if x.is_finite()
             && y.is_finite()
@@ -4862,11 +4763,8 @@ async fn set_mini_window_hit_rect(
     }
     #[cfg(target_os = "windows")]
     {
-        let app_m = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            ensure_mini_hit_poller(&app_m, &state);
-            evaluate_mini_click_through(&app_m, &state);
-        });
+        ensure_mini_hit_poller(&app, state.inner());
+        evaluate_mini_click_through(&app, state.inner());
     }
     #[cfg(not(target_os = "windows"))]
     let _ = app;
@@ -4874,12 +4772,12 @@ async fn set_mini_window_hit_rect(
 }
 
 #[tauri::command]
-async fn set_mini_window_widget_state(
+fn set_mini_window_widget_state(
     app: AppHandle,
+    state: TauriState<'_, Arc<AppState>>,
     is_minimized: bool,
     snap_side: String,
 ) -> bool {
-    let state = app.state::<Arc<AppState>>().inner().clone();
     if let Ok(mut s) = state.mini_hit_state.lock() {
         s.is_minimized = is_minimized;
         s.snap_side = if snap_side == "left" {
@@ -4890,11 +4788,8 @@ async fn set_mini_window_widget_state(
     }
     #[cfg(target_os = "windows")]
     {
-        let app_m = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            ensure_mini_hit_poller(&app_m, &state);
-            evaluate_mini_click_through(&app_m, &state);
-        });
+        ensure_mini_hit_poller(&app, state.inner());
+        evaluate_mini_click_through(&app, state.inner());
     }
     #[cfg(not(target_os = "windows"))]
     let _ = app;
@@ -4902,18 +4797,18 @@ async fn set_mini_window_widget_state(
 }
 
 #[tauri::command]
-async fn set_mini_window_dragging(app: AppHandle, dragging: bool) -> bool {
-    let state = app.state::<Arc<AppState>>().inner().clone();
+fn set_mini_window_dragging(
+    app: AppHandle,
+    state: TauriState<'_, Arc<AppState>>,
+    dragging: bool,
+) -> bool {
     if let Ok(mut s) = state.mini_hit_state.lock() {
         s.is_dragging = dragging;
     }
     #[cfg(target_os = "windows")]
     {
-        let app_m = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            ensure_mini_hit_poller(&app_m, &state);
-            evaluate_mini_click_through(&app_m, &state);
-        });
+        ensure_mini_hit_poller(&app, state.inner());
+        evaluate_mini_click_through(&app, state.inner());
     }
     #[cfg(not(target_os = "windows"))]
     let _ = app;
@@ -5358,8 +5253,10 @@ async fn mini_drag_start(
 }
 
 #[tauri::command]
-async fn mini_drag_update(app: AppHandle) -> Result<Value, String> {
-    let state = app.state::<Arc<AppState>>().inner().clone();
+fn mini_drag_update(
+    app: AppHandle,
+    state: TauriState<'_, Arc<AppState>>,
+) -> Result<Value, String> {
     let snapshot = {
         let Ok(drag) = mini_drag_state().lock() else {
             return Ok(json!({ "active": false }));
@@ -5406,7 +5303,7 @@ async fn mini_drag_update(app: AppHandle) -> Result<Value, String> {
 
     if let Some(mon) = resolve_mini_popup_monitor(&app, &win, Some((cx, cy))) {
         let metrics = compute_dismiss_and_snap_for_monitor(
-            &state,
+            state.inner(),
             &mon,
             nx,
             ny,
@@ -5452,22 +5349,22 @@ async fn mini_drag_update(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-async fn mini_drag_cancel(app: AppHandle) -> bool {
+fn mini_drag_cancel(app: AppHandle) -> bool {
     MINI_CUSTOM_DRAG_ACTIVE.store(false, Ordering::Release);
     MINI_GLIDE_ACTIVE.store(false, Ordering::Release);
     if let Ok(mut drag) = mini_drag_state().lock() {
         *drag = MiniDragRuntimeState::default();
     }
-    let app_m = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        hide_mini_dismiss_overlay(&app_m);
-    });
+    hide_mini_dismiss_overlay(&app);
     true
 }
 
 #[tauri::command]
-async fn mini_drag_end(app: AppHandle, cancelled: Option<bool>) -> Result<Value, String> {
-    let state = app.state::<Arc<AppState>>().inner().clone();
+fn mini_drag_end(
+    app: AppHandle,
+    state: TauriState<'_, Arc<AppState>>,
+    cancelled: Option<bool>,
+) -> Result<Value, String> {
     let is_cancelled = cancelled.unwrap_or(false);
     hide_mini_dismiss_overlay(&app);
     MINI_CUSTOM_DRAG_ACTIVE.store(false, Ordering::Release);
@@ -5526,7 +5423,7 @@ async fn mini_drag_end(app: AppHandle, cancelled: Option<bool>) -> Result<Value,
     };
 
     let metrics = compute_dismiss_and_snap_for_monitor(
-        &state,
+        state.inner(),
         &mon,
         win_x,
         win_y,
@@ -5543,8 +5440,7 @@ async fn mini_drag_end(app: AppHandle, cancelled: Option<bool>) -> Result<Value,
             geo.programmatic_pos_phys = None;
             geo.last_applied_bounds_phys = None;
         }
-        let pos_path = mini_pos_file_path(&app);
-        let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(pos_path)).await;
+        let _ = std::fs::remove_file(mini_pos_file_path(&app));
         return Ok(json!({
             "action": "dismiss",
             "releaseX": win_x,
@@ -5577,14 +5473,14 @@ async fn mini_drag_end(app: AppHandle, cancelled: Option<bool>) -> Result<Value,
 }
 
 #[tauri::command]
-async fn mini_window_set_phys_pos(
+fn mini_window_set_phys_pos(
     app: AppHandle,
+    state: TauriState<'_, Arc<AppState>>,
     x: i32,
     y: i32,
     persist: Option<bool>,
     snap_side: Option<String>,
 ) -> Result<bool, String> {
-    let state = app.state::<Arc<AppState>>().inner().clone();
     let Some(win) = app.get_webview_window("popup-mini") else {
         return Ok(false);
     };
@@ -5682,12 +5578,14 @@ fn enforce_minimized_edge_for_win(
 }
 
 #[tauri::command]
-async fn mini_window_enforce_minimized_edge(app: AppHandle) -> Result<bool, String> {
-    let state = app.state::<Arc<AppState>>().inner().clone();
-    if let Some(win) = app.get_webview_window("popup-mini") {
-        return enforce_minimized_edge_for_win(&app, &state, &win);
-    }
-    Ok(false)
+fn mini_window_enforce_minimized_edge(
+    app: AppHandle,
+    state: TauriState<'_, Arc<AppState>>,
+) -> Result<bool, String> {
+    let Some(win) = app.get_webview_window("popup-mini") else {
+        return Ok(false);
+    };
+    enforce_minimized_edge_for_win(&app, state.inner(), &win)
 }
 
 #[tauri::command]
@@ -5851,12 +5749,6 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| resolve_fluxget_config_dir());
-            diagnostics::init_log_dir(&app_data_dir);
-            diagnostics::log_event(
-                "INFO",
-                "app",
-                &format!("FluxGet v{} started", env!("CARGO_PKG_VERSION")),
-            );
             app_state.init_store(&app_data_dir);
             if let Some(saved) = load_saved_mini_pos(&app_data_dir) {
                 // Only reuse saved coordinates matching the static 404x360 envelope scale
@@ -5871,10 +5763,8 @@ pub fn run() {
             app_state.init_session_token();
             cleanup_stale_staged_update(app.handle());
 
-            tauri::async_runtime::spawn_blocking(|| {
-                register_fluxget_protocol_keys(false, false);
-                ensure_autostart_startup_arg();
-            });
+            register_fluxget_protocol_keys(false, false);
+            ensure_autostart_startup_arg();
             let launch_args: Vec<String> = std::env::args().skip(1).collect();
             let startup_background = launch_args.iter().any(|a| {
                 a.eq_ignore_ascii_case("--startup") || a.eq_ignore_ascii_case("--minimized")
@@ -5917,14 +5807,9 @@ pub fn run() {
                     }
                     "quit" => {
                         tray_state.is_quitting.store(true, Ordering::Relaxed);
-                        diagnostics::log_event("INFO", "app", "Quit requested via tray");
-                        let st = tray_state.clone();
-                        let ah = app_handle.clone();
-                        std::thread::spawn(move || {
-                            st.shutdown_all_processes();
-                            st.flush_store_sync();
-                            ah.exit(0);
-                        });
+                        tray_state.shutdown_all_processes();
+                        tray_state.flush_store_sync();
+                        app_handle.exit(0);
                     }
                     _ => {}
                 })
@@ -6024,10 +5909,6 @@ pub fn run() {
             app_was_started_in_background,
             app_quit,
             app_open_extension_folder,
-            diagnostics_get_logs,
-            diagnostics_get_log_path,
-            diagnostics_clear_logs,
-            disk_check_free_space,
             app_detect_browsers,
             app_launch_extension_setup,
             ext_helper_close,

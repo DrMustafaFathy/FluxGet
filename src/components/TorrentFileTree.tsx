@@ -19,7 +19,6 @@ interface TreeNode {
   isFolder: boolean;
   fileIndex?: number;
   size: number;
-  entry?: TorrentFileEntry;
   children: TreeNode[];
   leafIndexes: number[];
 }
@@ -62,7 +61,6 @@ function buildFileTree(files: TorrentFileEntry[]): TreeNode[] {
         isFolder: false,
         fileIndex: index,
         size: entry.length,
-        entry,
         children: [],
         leafIndexes: [index],
       });
@@ -94,7 +92,6 @@ function buildFileTree(files: TorrentFileEntry[]): TreeNode[] {
       isFolder: false,
       fileIndex: index,
       size: entry.length,
-      entry,
       children: [],
       leafIndexes: [index],
     });
@@ -130,7 +127,6 @@ interface TorrentFileTreePickerProps {
   selectedIndexes: number[];
   onChangeSelected: (indexes: number[]) => void;
   maxHeightClass?: string;
-  showStatus?: boolean;
 }
 
 export const TorrentFileTreePicker: React.FC<TorrentFileTreePickerProps> = ({
@@ -139,19 +135,7 @@ export const TorrentFileTreePicker: React.FC<TorrentFileTreePickerProps> = ({
   selectedIndexes,
   onChangeSelected,
   maxHeightClass = "max-h-52",
-  showStatus,
 }) => {
-  const hasLiveStatus = useMemo(
-    () =>
-      showStatus === true ||
-      files.some(
-        (f) =>
-          f.status !== undefined ||
-          f.completedBytes !== undefined ||
-          f.pct !== undefined
-      ),
-    [files, showStatus]
-  );
   const [search, setSearch] = useState("");
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
 
@@ -211,23 +195,6 @@ export const TorrentFileTreePicker: React.FC<TorrentFileTreePickerProps> = ({
     if (!node.isFolder) {
       const idx = node.fileIndex ?? 1;
       const isChecked = selectedSet.has(idx);
-      const entry = node.entry;
-      const completed = entry?.completedBytes ?? 0;
-      const pctRaw =
-        typeof entry?.pct === "number"
-          ? entry.pct
-          : node.size > 0
-          ? (completed / node.size) * 100
-          : 0;
-      const pct = Math.max(0, Math.min(100, Math.round(pctRaw)));
-      const effectiveStatus: "downloading" | "pending" | "complete" | "skipped" =
-        !isChecked || entry?.status === "skipped"
-          ? "skipped"
-          : entry?.status === "complete" || (node.size > 0 && completed >= node.size)
-          ? "complete"
-          : entry?.status === "downloading" || completed > 0
-          ? "downloading"
-          : "pending";
       return (
         <label
           key={node.id}
@@ -235,7 +202,7 @@ export const TorrentFileTreePicker: React.FC<TorrentFileTreePickerProps> = ({
           className="flex items-center justify-between gap-2 pe-2.5 py-1.5 hover:bg-[var(--fl-card-hover)] text-[11.5px] cursor-pointer transition-colors select-none"
           dir="ltr"
         >
-          <div className="flex items-center gap-2 min-w-0 flex-1">
+          <div className="flex items-center gap-2 min-w-0">
             <input
               type="checkbox"
               checked={isChecked}
@@ -245,48 +212,16 @@ export const TorrentFileTreePicker: React.FC<TorrentFileTreePickerProps> = ({
             <File className="w-3.5 h-3.5 text-[var(--fl-sub)] shrink-0" />
             <span
               className={`truncate ${
-                effectiveStatus === "skipped"
-                  ? "text-[var(--fl-sub)] line-through opacity-70"
-                  : "text-[var(--fl-text)]"
+                isChecked ? "text-[var(--fl-text)]" : "text-[var(--fl-sub)] line-through opacity-70"
               }`}
               title={node.name}
             >
               {node.name}
             </span>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {hasLiveStatus && effectiveStatus === "downloading" && (
-              <div className="flex items-center gap-1.5 shrink-0">
-                <div className="w-14 h-1.5 rounded-full bg-[var(--fl-stroke)] overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-[var(--fl-accent)] transition-[width] duration-300"
-                    style={{ width: `${pct}%` }}
-                  />
-                </div>
-                <span className="font-mono-tabular tabular-nums text-[10px] font-semibold text-[var(--fl-accent)] w-8 text-end">
-                  {pct}%
-                </span>
-              </div>
-            )}
-            {hasLiveStatus && effectiveStatus === "complete" && (
-              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 text-[9.5px] font-semibold whitespace-nowrap">
-                {locale === "ar" ? "مكتمل" : "Completed"}
-              </span>
-            )}
-            {hasLiveStatus && effectiveStatus === "pending" && (
-              <span className="px-1.5 py-0.5 rounded bg-[var(--fl-stroke)]/60 text-[var(--fl-sub)] text-[9.5px] font-medium whitespace-nowrap">
-                {locale === "ar" ? "لم يبدأ" : "Not started"}
-              </span>
-            )}
-            {hasLiveStatus && effectiveStatus === "skipped" && (
-              <span className="px-1.5 py-0.5 rounded bg-amber-500/12 text-amber-500/90 text-[9.5px] font-medium whitespace-nowrap">
-                {locale === "ar" ? "متخطى" : "Skipped"}
-              </span>
-            )}
-            <span className="font-mono-tabular tabular-nums text-[10.5px] text-[var(--fl-sub)] shrink-0 min-w-[54px] text-end">
-              {formatBytes(node.size)}
-            </span>
-          </div>
+          <span className="font-mono-tabular tabular-nums text-[10.5px] text-[var(--fl-sub)] shrink-0">
+            {formatBytes(node.size)}
+          </span>
         </label>
       );
     }

@@ -30,7 +30,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -618,20 +618,9 @@ async fn run_ytdlp_pipeline(
         let Some(out) = stdout else {
             return (detected, 0u64, 0u64);
         };
-        static RE_DEST: OnceLock<Option<Regex>> = OnceLock::new();
-        static RE_MERGE: OnceLock<Option<Regex>> = OnceLock::new();
-        static RE_ALREADY: OnceLock<Option<Regex>> = OnceLock::new();
-        let re_dest = RE_DEST
-            .get_or_init(|| Regex::new(r"(?i)^\[download\] Destination:\s*(.+)$").ok())
-            .as_ref();
-        let re_merge = RE_MERGE
-            .get_or_init(|| Regex::new(r#"(?i)^\[Merger\] Merging formats into "([^"]+)""#).ok())
-            .as_ref();
-        let re_already = RE_ALREADY
-            .get_or_init(|| {
-                Regex::new(r"(?i)^\[download\]\s+(.+?)\s+has already been downloaded").ok()
-            })
-            .as_ref();
+        let re_dest = Regex::new(r"(?i)^\[download\] Destination:\s*(.+)$").ok();
+        let re_merge = Regex::new(r#"(?i)^\[Merger\] Merging formats into "([^"]+)""#).ok();
+        let re_already = Regex::new(r"(?i)^\[download\]\s+(.+?)\s+has already been downloaded").ok();
         let mut lines = BufReader::new(out).lines();
         let mut speed_win = crate::downloader::SpeedEtaWindow::new();
         let mut prev_dl_for_speed: u64 = 0;
@@ -1168,18 +1157,6 @@ async fn run_ffmpeg_pipeline(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    if let Ok(cfg) = state.proxy_config.lock() {
-        if let Some(proxy_url) = get_proxy_url(&cfg) {
-            let low = proxy_url.to_ascii_lowercase();
-            // ffmpeg natively supports HTTP/HTTPS proxy env vars
-            if low.starts_with("http://") || low.starts_with("https://") {
-                cmd.env("HTTP_PROXY", &proxy_url)
-                    .env("HTTPS_PROXY", &proxy_url)
-                    .env("http_proxy", &proxy_url)
-                    .env("https_proxy", &proxy_url);
-            }
-        }
-    }
     hide_tokio_cmd_window(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(c) => c,

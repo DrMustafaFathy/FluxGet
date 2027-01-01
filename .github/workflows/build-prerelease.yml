@@ -137,10 +137,9 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/download/$ytDlpVersion/yt-dlp.exe" -OutFile "$binDir/yt-dlp.exe"
           Verify-FileSha256 -Path "$binDir/yt-dlp.exe" -ExpectedSha256 $ytDlpSha256 -Label "yt-dlp.exe"
 
-          # Use a monthly snapshot tag (yt-dlp/FFmpeg-Builds prunes daily autobuilds after ~14 days).
-          $ffmpegTag = "autobuild-2026-11-29-21-54"
-          $ffmpegAsset = "ffmpeg-N-129398-gbfce5ca571-win64-gpl.zip"
-          $ffmpegSha256 = "ce4085b082cc458feb9fd32770896261db385cc8e18058925502437ed26c8a6d"
+          $ffmpegTag = "autobuild-2026-12-05-21-57"
+          $ffmpegAsset = "ffmpeg-N-129585-g292e7e1b8f-win64-gpl.zip"
+          $ffmpegSha256 = "331d284468d55c3646972098b2d4807655547202f6941391ca5c5c15163ddc4f"
           Write-Host "Downloading FFmpeg win64 GPL build ($ffmpegTag)..."
           Invoke-WebRequest -Uri "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/$ffmpegTag/$ffmpegAsset" -OutFile "ffmpeg.zip"
           Verify-FileSha256 -Path "ffmpeg.zip" -ExpectedSha256 $ffmpegSha256 -Label $ffmpegAsset

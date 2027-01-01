@@ -15,12 +15,12 @@ use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -99,8 +99,6 @@ pub struct StartTorrentParams {
     pub sequential: Option<bool>,
     pub seed_after_complete: Option<bool>,
     pub upload_limit_kbps: Option<u64>,
-    #[serde(default)]
-    pub bound_interface_ips: Option<Vec<String>>,
 }
 
 pub(crate) fn clean_hdr(s: &str) -> String {
@@ -241,77 +239,30 @@ pub(crate) fn build_headers(
     map
 }
 
-#[derive(Hash, PartialEq, Eq, Clone)]
-struct HttpClientCacheKey {
-    proxy_url: Option<String>,
-    bound_ip: Option<IpAddr>,
-    resolved_host: Option<String>,
-    resolved_addr: Option<std::net::SocketAddr>,
-}
-
-fn http_client_cache() -> &'static Mutex<HashMap<HttpClientCacheKey, Client>> {
-    static CACHE: OnceLock<Mutex<HashMap<HttpClientCacheKey, Client>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
 pub(crate) fn build_http_client(
     proxy_cfg: &ProxyConfig,
     bound_ip: Option<IpAddr>,
     resolved_override: Option<(&str, std::net::SocketAddr)>,
 ) -> Result<Client, String> {
-    let proxy_url = get_proxy_url(proxy_cfg);
-    let proxy_is_loopback = proxy_url
-        .as_deref()
-        .and_then(|u| url::Url::parse(u).ok())
-        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
-        .map(|h| h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]")
-        .unwrap_or(false);
-    let effective_ip = bound_ip.filter(|ip| !proxy_is_loopback || ip.is_loopback());
-    let (resolved_host, resolved_addr) = if proxy_url.is_none() {
-        match resolved_override {
-            Some((h, a)) => (Some(h.to_ascii_lowercase()), Some(a)),
-            None => (None, None),
-        }
-    } else {
-        (None, None)
-    };
-    let key = HttpClientCacheKey {
-        proxy_url: proxy_url.clone(),
-        bound_ip: effective_ip,
-        resolved_host: resolved_host.clone(),
-        resolved_addr,
-    };
-    if let Ok(guard) = http_client_cache().lock() {
-        if let Some(cached) = guard.get(&key) {
-            return Ok(cached.clone());
-        }
-    }
-
     let mut builder = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
         .tcp_nodelay(true)
         .tcp_keepalive(Some(Duration::from_secs(30)))
         .pool_max_idle_per_host(32);
-    if let Some(ip) = effective_ip {
+    if let Some(ip) = bound_ip {
         builder = builder.local_address(ip);
     }
+    let proxy_url = get_proxy_url(proxy_cfg);
     if let Some(ref p_url) = proxy_url {
         let proxy = reqwest::Proxy::all(p_url).map_err(|e| format!("Invalid proxy: {}", e))?;
         builder = builder.proxy(proxy);
-    } else if let (Some(ref host), Some(addr)) = (&resolved_host, resolved_addr) {
+    } else if let Some((host, addr)) = resolved_override {
         builder = builder.resolve(host, addr);
     }
-    let client = builder
+    builder
         .build()
-        .map_err(|e| format!("Failed to construct HTTP client: {}", e))?;
-    if let Ok(mut guard) = http_client_cache().lock() {
-        if guard.len() >= 64 {
-            guard.clear();
-        }
-        guard.insert(key, client.clone());
-    }
-    Ok(client)
+        .map_err(|e| format!("Failed to construct HTTP client: {}", e))
 }
 
 pub(crate) fn is_redirect_status(status: u16) -> bool {
@@ -346,72 +297,7 @@ fn sanitize_leaf_filename(raw: &str) -> String {
         .next()
         .unwrap_or("")
         .trim();
-    let cleaned: String = leaf
-        .chars()
-        .map(|c| {
-            if matches!(c, '<' | '>' | ':' | '"'| '/' | '\\' | '|' | '?' | '*') || c.is_control() {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let mut name = cleaned.trim().trim_end_matches(['.', ' ']).to_string();
-    if name.is_empty() || name == "." || name == ".." {
-        return String::new();
-    }
-    let stem_upper = name.split('.').next().unwrap_or(&name).to_ascii_uppercase();
-    const RESERVED: &[&str] = &[
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
-        "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    ];
-    if RESERVED.contains(&stem_upper.as_str()) {
-        name = format!("_{}", name);
-    }
-    if name.chars().count() > 180 {
-        let p = Path::new(&name);
-        let ext = p
-            .extension()
-            .and_then(|e| e.to_str())
-            .filter(|e| e.chars().count() <= 16)
-            .map(|e| format!(".{}", e))
-            .unwrap_or_default();
-        let max_stem = 180usize.saturating_sub(ext.chars().count());
-        let stem: String = p
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("download")
-            .chars()
-            .take(max_stem)
-            .collect();
-        name = format!("{}{}", stem.trim_end_matches(['.', ' ']), ext);
-    }
-    name
-}
-
-fn re_file_ext() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\.[a-zA-Z0-9]{1,8}$").unwrap())
-}
-
-fn re_hex_name() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^[a-fA-F0-9-]{20,}$").unwrap())
-}
-
-fn re_tok_name() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^[a-zA-Z0-9_-]{24,}$").unwrap())
-}
-
-fn re_cd_star() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"(?i)filename\*\s*=\s*(?:utf-8'')?["']?([^"';\r\n]+)"#).unwrap())
-}
-
-fn re_cd_plain() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"(?i)filename\s*=\s*["']?([^"';\r\n]+)"#).unwrap())
+    leaf.replace(['<', '>', ':', '"', '/', '\\', '|', '?', '*'], "_")
 }
 
 fn is_hash_or_generic_filename(name: &str) -> bool {
@@ -426,36 +312,49 @@ fn is_hash_or_generic_filename(name: &str) -> bool {
     ) {
         return true;
     }
-    let has_ext = re_file_ext().is_match(clean);
+    let has_ext = Regex::new(r"\.[a-z0-9]{1,8}$")
+        .map(|r| r.is_match(clean))
+        .unwrap_or(false);
     if !has_ext {
-        if re_hex_name().is_match(clean) || re_tok_name().is_match(clean) {
-            return true;
+        if let Ok(re_hex) = Regex::new(r"^[a-fA-F0-9-]{20,}$") {
+            if re_hex.is_match(clean) {
+                return true;
+            }
+        }
+        if let Ok(re_tok) = Regex::new(r"^[a-zA-Z0-9_-]{24,}$") {
+            if re_tok.is_match(clean) {
+                return true;
+            }
         }
     }
     false
 }
 
 fn parse_content_disposition_filename(disp: &str) -> Option<String> {
-    if let Some(caps) = re_cd_star().captures(disp) {
-        if let Some(m) = caps.get(1) {
-            let decoded = percent_decode_utf8(m.as_str().trim());
-            let clean = sanitize_leaf_filename(&decoded);
-            if !clean.is_empty() {
-                return Some(clean);
+    if let Ok(re_star) = Regex::new(r#"(?i)filename\*\s*=\s*(?:utf-8'')?["']?([^"';\r\n]+)"#) {
+        if let Some(caps) = re_star.captures(disp) {
+            if let Some(m) = caps.get(1) {
+                let decoded = percent_decode_utf8(m.as_str().trim());
+                let clean = sanitize_leaf_filename(&decoded);
+                if !clean.is_empty() {
+                    return Some(clean);
+                }
             }
         }
     }
-    if let Some(caps) = re_cd_plain().captures(disp) {
-        if let Some(m) = caps.get(1) {
-            let raw = m.as_str().trim();
-            let decoded = if raw.contains('%') {
-                percent_decode_utf8(raw)
-            } else {
-                raw.to_string()
-            };
-            let clean = sanitize_leaf_filename(&decoded);
-            if !clean.is_empty() {
-                return Some(clean);
+    if let Ok(re_plain) = Regex::new(r#"(?i)filename\s*=\s*["']?([^"';\r\n]+)"#) {
+        if let Some(caps) = re_plain.captures(disp) {
+            if let Some(m) = caps.get(1) {
+                let raw = m.as_str().trim();
+                let decoded = if raw.contains('%') {
+                    percent_decode_utf8(raw)
+                } else {
+                    raw.to_string()
+                };
+                let clean = sanitize_leaf_filename(&decoded);
+                if !clean.is_empty() {
+                    return Some(clean);
+                }
             }
         }
     }
@@ -523,7 +422,9 @@ fn extract_filename(headers: &HeaderMap, parsed: &url::Url, content_type: &str) 
         .unwrap_or("download.bin");
     let decoded = sanitize_leaf_filename(&percent_decode_utf8(fallback_raw));
 
-    let has_ext = re_file_ext().is_match(&decoded);
+    let has_ext = Regex::new(r"\.[a-z0-9]{1,8}$")
+        .map(|r| r.is_match(&decoded))
+        .unwrap_or(false);
     if !has_ext {
         if let Some(ext) = extension_from_content_type(content_type) {
             if is_hash_or_generic_filename(&decoded) {
@@ -564,52 +465,6 @@ pub async fn probe_url_internal(
     cookies_json: Option<&str>,
     headers_json: Option<&str>,
 ) -> Result<ProbeResult, String> {
-    probe_url_internal_with_interfaces(state, raw_url, referer, cookies_json, headers_json, &[]).await
-}
-
-pub async fn probe_url_internal_with_interfaces(
-    state: &Arc<AppState>,
-    raw_url: &str,
-    referer: Option<&str>,
-    cookies_json: Option<&str>,
-    headers_json: Option<&str>,
-    bound_ips: &[IpAddr],
-) -> Result<ProbeResult, String> {
-    if crate::blocklist::is_blocked_adult_url(raw_url, referer) {
-        return Err(crate::blocklist::BLOCKED_ADULT_ERROR.to_string());
-    }
-    if bound_ips.is_empty() {
-        return probe_url_single_route(state, raw_url, referer, cookies_json, headers_json, None).await;
-    }
-    let mut last_err: Option<String> = None;
-    // Try default route first (fast path), then each selected interface if default fails
-    let mut candidates: Vec<Option<IpAddr>> = Vec::with_capacity(bound_ips.len() + 1);
-    candidates.push(None);
-    for ip in bound_ips {
-        candidates.push(Some(*ip));
-    }
-    for cand_ip in candidates {
-        match probe_url_single_route(state, raw_url, referer, cookies_json, headers_json, cand_ip).await {
-            Ok(p) => return Ok(p),
-            Err(e) => {
-                if e == crate::blocklist::BLOCKED_ADULT_ERROR {
-                    return Err(e);
-                }
-                last_err = Some(e);
-            }
-        }
-    }
-    Err(last_err.unwrap_or_else(|| "Probe failed on all interfaces".to_string()))
-}
-
-async fn probe_url_single_route(
-    state: &Arc<AppState>,
-    raw_url: &str,
-    referer: Option<&str>,
-    cookies_json: Option<&str>,
-    headers_json: Option<&str>,
-    bound_ip: Option<IpAddr>,
-) -> Result<ProbeResult, String> {
     if crate::blocklist::is_blocked_adult_url(raw_url, referer) {
         return Err(crate::blocklist::BLOCKED_ADULT_ERROR.to_string());
     }
@@ -620,15 +475,14 @@ async fn probe_url_single_route(
         .unwrap_or_default();
     let mut headers = build_headers(referer, cookies_json, headers_json);
     let mut current_url = raw_url.to_string();
-    let need_v4 = bound_ip.map(|ip| ip.is_ipv4());
 
     for hop in 0..=6 {
         if crate::blocklist::is_blocked_adult_url(&current_url, referer) {
             return Err(crate::blocklist::BLOCKED_ADULT_ERROR.to_string());
         }
-        let (parsed, addr) = resolve_safe_target(&current_url, need_v4).await?;
+        let (parsed, addr) = resolve_safe_target(&current_url, None).await?;
         let host = parsed.host_str().unwrap_or("");
-        let client = build_http_client(&proxy_cfg, bound_ip, Some((host, addr)))?;
+        let client = build_http_client(&proxy_cfg, None, Some((host, addr)))?;
 
         let head_attempt = tokio::time::timeout(
             Duration::from_secs(5),
@@ -2312,7 +2166,6 @@ pub(crate) async fn run_native_ytdlp_download(
 
 struct StreamRangeOutcome {
     status: u16,
-    bytes_written: u64,
 }
 
 const WRITE_BUF_CAP: usize = 512 * 1024;
@@ -2346,23 +2199,15 @@ async fn stream_url_range_to_file(
     raw_url: &str,
     start: u64,
     end: Option<u64>,
-    dynamic_end: Option<Arc<AtomicU64>>,
     headers: &HeaderMap,
     bound_ip: Option<IpAddr>,
     file: Arc<std::fs::File>,
     on_net_bytes: impl Fn(u64) + Send + Sync,
     on_disk_bytes: impl Fn(u64) + Send + Sync,
 ) -> Result<StreamRangeOutcome, (Option<u16>, String)> {
-    let initial_end = dynamic_end
-        .as_ref()
-        .map(|a| a.load(Ordering::Acquire))
-        .or(end);
-    if let Some(seg_end) = initial_end {
+    if let Some(seg_end) = end {
         if start > seg_end {
-            return Ok(StreamRangeOutcome {
-                status: 206,
-                bytes_written: 0,
-            });
+            return Ok(StreamRangeOutcome { status: 206 });
         }
     }
 
@@ -2388,14 +2233,9 @@ async fn stream_url_range_to_file(
     let bound_ip_str = bound_ip.map(|ip| ip.to_string());
     let referer_hdr = headers.get(REFERER).and_then(|v| v.to_str().ok());
 
-    let mut bytes_written: u64 = 0;
-
     for hop in 0..=6 {
         if ctrl.paused.load(Ordering::Relaxed) || ctrl.cancelled.load(Ordering::Relaxed) {
-            return Ok(StreamRangeOutcome {
-                status: 0,
-                bytes_written,
-            });
+            return Ok(StreamRangeOutcome { status: 0 });
         }
         if crate::blocklist::is_blocked_adult_url(&current_url, referer_hdr) {
             return Err((Some(403), crate::blocklist::BLOCKED_ADULT_ERROR.to_string()));
@@ -2421,10 +2261,7 @@ async fn stream_url_range_to_file(
                 }
             }
             _ = cancel_rx.changed() => {
-                return Ok(StreamRangeOutcome {
-                    status: 0,
-                    bytes_written,
-                });
+                return Ok(StreamRangeOutcome { status: 0 });
             }
         };
 
@@ -2442,16 +2279,12 @@ async fn stream_url_range_to_file(
         }
 
         if status == 410 {
-            return Ok(StreamRangeOutcome {
-                status: 410,
-                bytes_written: 0,
-            });
+            return Ok(StreamRangeOutcome { status: 410 });
         }
-        if is_range_request && (start > 0 || end.is_some()) && status == 200 {
+        if is_range_request && start > 0 && status == 200 {
             return Err((
-                Some(200),
-                "Server ignored Range request (HTTP 200) — refresh URL or use single connection"
-                    .to_string(),
+                None,
+                "Server ignored Range resume (HTTP 200) — refresh URL in Properties".to_string(),
             ));
         }
         if !((200..300).contains(&status) || status == 206) {
@@ -2465,35 +2298,17 @@ async fn stream_url_range_to_file(
         loop {
             if ctrl.paused.load(Ordering::Relaxed) || ctrl.cancelled.load(Ordering::Relaxed) {
                 if !ctrl.cancelled.load(Ordering::Relaxed) {
-                    let flushed = pending.len() as u64;
-                    if flush_write_buf(&file, &mut pending, &mut pending_offset, &on_disk_bytes)
-                        .await
-                        .is_ok()
-                    {
-                        bytes_written = bytes_written.saturating_add(flushed);
-                    }
+                    let _ = flush_write_buf(&file, &mut pending, &mut pending_offset, &on_disk_bytes).await;
                 }
-                return Ok(StreamRangeOutcome {
-                    status: 0,
-                    bytes_written,
-                });
+                return Ok(StreamRangeOutcome { status: 0 });
             }
             let next_chunk = tokio::select! {
                 c = tokio::time::timeout(Duration::from_secs(30), stream.next()) => c,
                 _ = cancel_rx.changed() => {
                     if !ctrl.cancelled.load(Ordering::Relaxed) {
-                        let flushed = pending.len() as u64;
-                        if flush_write_buf(&file, &mut pending, &mut pending_offset, &on_disk_bytes)
-                            .await
-                            .is_ok()
-                        {
-                            bytes_written = bytes_written.saturating_add(flushed);
-                        }
+                        let _ = flush_write_buf(&file, &mut pending, &mut pending_offset, &on_disk_bytes).await;
                     }
-                    return Ok(StreamRangeOutcome {
-                        status: 0,
-                        bytes_written,
-                    });
+                    return Ok(StreamRangeOutcome { status: 0 });
                 }
             };
 
@@ -2502,24 +2317,11 @@ async fn stream_url_range_to_file(
                     if ctrl.paused.load(Ordering::Relaxed) || ctrl.cancelled.load(Ordering::Relaxed)
                     {
                         if !ctrl.cancelled.load(Ordering::Relaxed) {
-                            let flushed = pending.len() as u64;
-                            if flush_write_buf(&file, &mut pending, &mut pending_offset, &on_disk_bytes)
-                                .await
-                                .is_ok()
-                            {
-                                bytes_written = bytes_written.saturating_add(flushed);
-                            }
+                            let _ = flush_write_buf(&file, &mut pending, &mut pending_offset, &on_disk_bytes).await;
                         }
-                        return Ok(StreamRangeOutcome {
-                            status: 0,
-                            bytes_written,
-                        });
+                        return Ok(StreamRangeOutcome { status: 0 });
                     }
-                    let active_end = dynamic_end
-                        .as_ref()
-                        .map(|a| a.load(Ordering::Acquire))
-                        .or(end);
-                    let slice: &[u8] = if let Some(seg_end) = active_end {
+                    let slice: &[u8] = if let Some(seg_end) = end {
                         let current_offset = pending_offset + (pending.len() as u64);
                         if current_offset > seg_end {
                             &[]
@@ -2532,34 +2334,22 @@ async fn stream_url_range_to_file(
                         &bytes
                     };
                     if slice.is_empty() {
-                        let flushed = pending.len() as u64;
-                        flush_write_buf(&file, &mut pending, &mut pending_offset, &on_disk_bytes)
-                            .await?;
-                        bytes_written = bytes_written.saturating_add(flushed);
-                        return Ok(StreamRangeOutcome {
-                            status,
-                            bytes_written,
-                        });
+                        flush_write_buf(&file, &mut pending, &mut pending_offset, &on_disk_bytes).await?;
+                        return Ok(StreamRangeOutcome { status });
                     }
                     let len = slice.len() as u64;
                     on_net_bytes(len);
                     pending.extend_from_slice(slice);
 
-                    let reached_seg_end = active_end
+                    let reached_seg_end = end
                         .map(|seg_end| pending_offset + (pending.len() as u64) > seg_end)
                         .unwrap_or(false);
 
                     if pending.len() >= WRITE_BUF_CAP || reached_seg_end {
-                        let flushed = pending.len() as u64;
-                        flush_write_buf(&file, &mut pending, &mut pending_offset, &on_disk_bytes)
-                            .await?;
-                        bytes_written = bytes_written.saturating_add(flushed);
+                        flush_write_buf(&file, &mut pending, &mut pending_offset, &on_disk_bytes).await?;
                     }
                     if reached_seg_end {
-                        return Ok(StreamRangeOutcome {
-                            status,
-                            bytes_written,
-                        });
+                        return Ok(StreamRangeOutcome { status });
                     }
 
                     let g_kbps = state.global_bandwidth_limit_kbps.load(Ordering::Relaxed);
@@ -2569,50 +2359,30 @@ async fn stream_url_range_to_file(
                             _ = tokio::time::sleep(wait) => {},
                             _ = cancel_rx.changed() => {
                                 if !ctrl.cancelled.load(Ordering::Relaxed) {
-                                    let flushed = pending.len() as u64;
-                                    if flush_write_buf(&file, &mut pending, &mut pending_offset, &on_disk_bytes)
-                                        .await
-                                        .is_ok()
-                                    {
-                                        bytes_written = bytes_written.saturating_add(flushed);
-                                    }
+                                    let _ = flush_write_buf(&file, &mut pending, &mut pending_offset, &on_disk_bytes).await;
                                 }
-                                return Ok(StreamRangeOutcome {
-                                    status: 0,
-                                    bytes_written,
-                                });
+                                return Ok(StreamRangeOutcome { status: 0 });
                             }
                         }
                     }
                 }
                 Ok(Some(Err(e))) => {
                     if !ctrl.cancelled.load(Ordering::Relaxed) {
-                        let _ = flush_write_buf(&file, &mut pending, &mut pending_offset, &on_disk_bytes)
-                            .await;
+                        let _ = flush_write_buf(&file, &mut pending, &mut pending_offset, &on_disk_bytes).await;
                     }
                     if ctrl.paused.load(Ordering::Relaxed) || ctrl.cancelled.load(Ordering::Relaxed)
                     {
-                        return Ok(StreamRangeOutcome {
-                            status: 0,
-                            bytes_written,
-                        });
+                        return Ok(StreamRangeOutcome { status: 0 });
                     }
                     return Err((None, e.to_string()));
                 }
                 Ok(None) => {
-                    let flushed = pending.len() as u64;
-                    flush_write_buf(&file, &mut pending, &mut pending_offset, &on_disk_bytes)
-                        .await?;
-                    bytes_written = bytes_written.saturating_add(flushed);
-                    return Ok(StreamRangeOutcome {
-                        status,
-                        bytes_written,
-                    });
+                    flush_write_buf(&file, &mut pending, &mut pending_offset, &on_disk_bytes).await?;
+                    return Ok(StreamRangeOutcome { status });
                 }
                 Err(_) => {
                     if !ctrl.cancelled.load(Ordering::Relaxed) {
-                        let _ = flush_write_buf(&file, &mut pending, &mut pending_offset, &on_disk_bytes)
-                            .await;
+                        let _ = flush_write_buf(&file, &mut pending, &mut pending_offset, &on_disk_bytes).await;
                     }
                     return Err((None, "Stream timed out".to_string()));
                 }
@@ -2727,21 +2497,12 @@ pub fn start_native_download_cmd(
         let temp_file_path = safe_temp_dir.join(format!("{}.part", safe_id));
         let meta_file_path = safe_temp_dir.join(format!("{}.part.meta.json", safe_id));
 
-        let selected_ifaces: Vec<IpAddr> = params
-            .bound_interface_ips
-            .as_deref()
-            .unwrap_or(&[])
-            .iter()
-            .filter_map(|s| s.trim().parse::<IpAddr>().ok())
-            .collect();
-
-        let probe = match probe_url_internal_with_interfaces(
+        let probe = match probe_url_internal(
             &state,
             &params.url,
             params.referer.as_deref(),
             params.cookies_json.as_deref(),
             params.headers_json.as_deref(),
-            &selected_ifaces,
         )
         .await
         {
@@ -2849,35 +2610,7 @@ pub fn start_native_download_cmd(
         {
             Ok(f) => {
                 if accept_ranges && !part_exists && total_bytes > 0 {
-                    if let Err(disk_msg) =
-                        crate::diagnostics::check_free_disk_space(&safe_temp_dir, total_bytes)
-                    {
-                        state.remove_active_download_if_same(&task_id, &ctrl);
-                        let _ = app.emit(
-                            "download:progress",
-                            json!({
-                                "taskId": task_id,
-                                "error": disk_msg
-                            }),
-                        );
-                        return;
-                    }
-                    if let Err(e) = f.set_len(total_bytes) {
-                        crate::diagnostics::log_event(
-                            "ERROR",
-                            "http",
-                            &format!("set_len({}) failed for {}: {}", total_bytes, task_id, e),
-                        );
-                        state.remove_active_download_if_same(&task_id, &ctrl);
-                        let _ = app.emit(
-                            "download:progress",
-                            json!({
-                                "taskId": task_id,
-                                "error": format!("Insufficient disk space or cannot preallocate file: {}", e)
-                            }),
-                        );
-                        return;
-                    }
+                    let _ = f.set_len(total_bytes);
                 }
                 Arc::new(f)
             }
@@ -2941,10 +2674,10 @@ pub fn start_native_download_cmd(
                 .unwrap_or(0);
 
             if part_exists && (meta_dl > 0 || param_dl > 0) {
-                let chosen = match (meta_segs, param_segs) {
-                    (Some(ms), _) => ms,
-                    (None, Some(ps)) => ps,
-                    (None, None) => unreachable!(),
+                let chosen = if meta_dl >= param_dl {
+                    meta_segs.unwrap_or_else(|| param_segs.unwrap())
+                } else {
+                    param_segs.unwrap()
                 };
                 effective_conns = chosen.len();
                 chosen
@@ -2994,9 +2727,15 @@ pub fn start_native_download_cmd(
                 .map(|v| v.iter().map(|s| s.downloaded_bytes).sum())
                 .unwrap_or(0);
             if part_exists && disk_tot.max(param_tot) > 0 {
-                // Non-Range servers cannot resume mid-stream; cleanly truncate and restart from byte 0
-                let _ = std_file.set_len(0);
-                let _ = std::fs::remove_file(&meta_file_path);
+                state.remove_active_download_if_same(&task_id, &ctrl);
+                let _ = app.emit(
+                    "download:progress",
+                    json!({
+                        "taskId": task_id,
+                        "error": "Server does not support Range resume for this URL"
+                    }),
+                );
+                return;
             }
             vec![SegmentProgress {
                 index: 0,
@@ -3164,17 +2903,7 @@ pub fn start_native_download_cmd(
                                 "segments": segs_snap,
                             });
                             if let Ok(raw) = serde_json::to_string(&meta_val) {
-                                let tmp_name = format!(
-                                    "{}.tmp",
-                                    tick_meta
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or("meta")
-                                );
-                                let tmp_path = tick_meta.with_file_name(tmp_name);
-                                if tokio::fs::write(&tmp_path, raw).await.is_ok() {
-                                    let _ = tokio::fs::rename(&tmp_path, &tick_meta).await;
-                                }
+                                let _ = tokio::fs::write(&tick_meta, raw).await;
                             }
                         }
 
@@ -3198,133 +2927,17 @@ pub fn start_native_download_cmd(
         });
 
         let download_result: Result<(), (Option<u16>, String)> = if accept_ranges {
-            let init_dyn_ends: Vec<Arc<AtomicU64>> = segments_arc
-                .lock()
-                .map(|g| g.iter().map(|s| Arc::new(AtomicU64::new(s.end_byte))).collect())
-                .unwrap_or_default();
-            let seg_count = init_dyn_ends.len();
-            let workers = effective_conns.min(seg_count.max(1)).max(1);
-            let work_queue: Arc<Mutex<VecDeque<usize>>> =
-                Arc::new(Mutex::new((0..seg_count).collect()));
-            let seg_retries: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(vec![0u32; seg_count]));
-            let seg_dyn_ends: Arc<Mutex<Vec<Arc<AtomicU64>>>> =
-                Arc::new(Mutex::new(init_dyn_ends));
-            // Tracks per-interface consecutive failures and temporary cooldown deadline
-            let iface_health: Arc<Mutex<HashMap<String, (u32, Option<Instant>)>>> =
-                Arc::new(Mutex::new(HashMap::new()));
-            let fatal_err: Arc<Mutex<Option<(Option<u16>, String)>>> = Arc::new(Mutex::new(None));
-            const MAX_SEG_RETRIES: u32 = 6;
-            const MIN_SPLIT_REMAINING: u64 = 6 * 1024 * 1024;
-            const MAX_DYNAMIC_SEGMENTS: usize = 64;
+            let next_idx = Arc::new(AtomicUsize::new(0));
+            let seg_count = segments_arc.lock().map(|g| g.len()).unwrap_or(0);
+            let workers = effective_conns.min(seg_count).max(1);
 
-            fn try_steal_midpoint_segment(
-                segs_arc: &Arc<Mutex<Vec<SegmentProgress>>>,
-                dyn_ends_arc: &Arc<Mutex<Vec<Arc<AtomicU64>>>>,
-                retries_arc: &Arc<Mutex<Vec<u32>>>,
-            ) -> Option<usize> {
-                let mut segs = segs_arc.lock().ok()?;
-                if segs.len() >= MAX_DYNAMIC_SEGMENTS {
-                    return None;
-                }
-                let mut best: Option<(usize, u64, u64, u64)> = None;
-                for (i, s) in segs.iter().enumerate() {
-                    if s.state != "active" || s.end_byte < s.start_byte {
-                        continue;
-                    }
-                    let len = s.end_byte.saturating_sub(s.start_byte) + 1;
-                    let cursor = s.start_byte.saturating_add(s.downloaded_bytes.min(len));
-                    if cursor >= s.end_byte {
-                        continue;
-                    }
-                    let remaining = s.end_byte.saturating_sub(cursor) + 1;
-                    if remaining >= MIN_SPLIT_REMAINING {
-                        if best.map(|(_, r, _, _)| remaining > r).unwrap_or(true) {
-                            best = Some((i, remaining, cursor, s.end_byte));
-                        }
-                    }
-                }
-                let (victim_idx, remaining, cursor, old_end) = best?;
-                // Split well ahead of the active worker's 512KB write buffer to avoid overlap
-                let mid = cursor.saturating_add(remaining / 2);
-                if mid <= cursor.saturating_add(2 * 1024 * 1024) || mid >= old_end {
-                    return None;
-                }
-                let new_start = mid.saturating_add(1);
-                if new_start > old_end {
-                    return None;
-                }
-                let new_idx = segs.len();
-                segs[victim_idx].end_byte = mid;
-                segs.push(SegmentProgress {
-                    index: new_idx,
-                    start_byte: new_start,
-                    end_byte: old_end,
-                    downloaded_bytes: 0,
-                    state: "idle".into(),
-                    interface_ip: None,
-                    interface_name: None,
-                });
-                drop(segs);
-                if let Ok(mut ends) = dyn_ends_arc.lock() {
-                    if let Some(victim_end) = ends.get(victim_idx) {
-                        victim_end.fetch_min(mid, Ordering::AcqRel);
-                    }
-                    ends.push(Arc::new(AtomicU64::new(old_end)));
-                }
-                if let Ok(mut rt) = retries_arc.lock() {
-                    rt.push(0);
-                }
-                Some(new_idx)
-            }
-
-            fn pick_healthy_iface(
-                preferred: Option<IpAddr>,
-                all: &[IpAddr],
-                health: &Arc<Mutex<HashMap<String, (u32, Option<Instant>)>>>,
-                avoid: Option<IpAddr>,
-            ) -> Option<IpAddr> {
-                if all.is_empty() {
-                    return None;
-                }
-                let now = Instant::now();
-                let is_healthy = |ip: IpAddr, h: &HashMap<String, (u32, Option<Instant>)>| {
-                    match h.get(&ip.to_string()) {
-                        Some((_, Some(until))) => now >= *until,
-                        _ => true,
-                    }
-                };
-                if let Ok(guard) = health.lock() {
-                    if let Some(p) = preferred {
-                        if Some(p) != avoid && is_healthy(p, &guard) {
-                            return Some(p);
-                        }
-                    }
-                    if let Some(alt) = all
-                        .iter()
-                        .copied()
-                        .find(|ip| Some(*ip) != avoid && is_healthy(*ip, &guard))
-                    {
-                        return Some(alt);
-                    }
-                    // Fall back to unbound OS default route when all bound interfaces are unhealthy
-                    return None;
-                }
-                preferred
-            }
-
-            let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::with_capacity(workers);
+            let mut handles = Vec::with_capacity(workers);
             for w_idx in 0..workers {
-                let preferred_ip = if active_ifaces.is_empty() {
+                let iface_ip = if active_ifaces.is_empty() {
                     None
                 } else {
                     Some(active_ifaces[w_idx % active_ifaces.len()])
                 };
-                let all_ifaces_w = active_ifaces.clone();
-                let health_w = iface_health.clone();
-                let queue_w = work_queue.clone();
-                let retries_w = seg_retries.clone();
-                let dyn_ends_w = seg_dyn_ends.clone();
-                let fatal_w = fatal_err.clone();
                 let ctrl_w = ctrl.clone();
                 let state_w = state.clone();
                 let mut rx_w = cancel_rx.clone();
@@ -3339,52 +2952,41 @@ pub fn start_native_download_cmd(
                 let dl_w = downloaded_bytes.clone();
                 let since_w = bytes_since_tick.clone();
                 let segs_w = segments_arc.clone();
+                let next_w = next_idx.clone();
                 let iface_stats_w = iface_stats_map.clone();
-                let iface_meta_w = iface_meta_map.clone();
+                let iface_name_w = iface_ip
+                    .and_then(|ip| iface_meta_map.get(&ip.to_string()).map(|x| x.0.clone()));
+                let iface_ip_str = iface_ip.map(|ip| ip.to_string());
 
                 handles.push(tokio::spawn(async move {
-                    let mut avoid_ip: Option<IpAddr> = None;
                     loop {
                         if ctrl_w.paused.load(Ordering::Relaxed)
                             || ctrl_w.cancelled.load(Ordering::Relaxed)
                         {
                             break;
                         }
-                        if fatal_w.lock().ok().and_then(|g| g.clone()).is_some() {
+                        let idx = next_w.fetch_add(1, Ordering::Relaxed);
+                        if idx >= seg_count {
                             break;
                         }
-                        let idx_opt = queue_w
-                            .lock()
-                            .ok()
-                            .and_then(|mut q| q.pop_front())
-                            .or_else(|| {
-                                try_steal_midpoint_segment(&segs_w, &dyn_ends_w, &retries_w)
-                            });
-                        let Some(idx) = idx_opt else {
-                            break;
-                        };
 
-                        let chosen_ip =
-                            pick_healthy_iface(preferred_ip, &all_ifaces_w, &health_w, avoid_ip);
-                        let iface_ip_str = chosen_ip.map(|ip| ip.to_string());
-                        let iface_name_w = iface_ip_str
-                            .as_ref()
-                            .and_then(|s| iface_meta_w.get(s).map(|x| x.0.clone()));
-
-                        let (seg_start, seg_end, seg_dl, is_done) =
-                            if let Ok(mut guard) = segs_w.lock() {
-                                let seg = &mut guard[idx];
-                                if seg.state == "done" {
-                                    (0, 0, 0, true)
-                                } else {
-                                    seg.state = "active".into();
-                                    seg.interface_ip = iface_ip_str.clone();
-                                    seg.interface_name = iface_name_w.clone();
-                                    (seg.start_byte, seg.end_byte, seg.downloaded_bytes, false)
-                                }
-                            } else {
+                        let (seg_start, seg_end, seg_dl, is_done) = if let Ok(mut guard) = segs_w.lock() {
+                            let seg = &mut guard[idx];
+                            if seg.state == "done" {
                                 (0, 0, 0, true)
-                            };
+                            } else {
+                                seg.state = "active".into();
+                                if let Some(ref ip_s) = iface_ip_str {
+                                    seg.interface_ip = Some(ip_s.clone());
+                                    if let Some(ref name_s) = iface_name_w {
+                                        seg.interface_name = Some(name_s.clone());
+                                    }
+                                }
+                                (seg.start_byte, seg.end_byte, seg.downloaded_bytes, false)
+                            }
+                        } else {
+                            (0, 0, 0, true)
+                        };
                         if is_done {
                             continue;
                         }
@@ -3399,21 +3001,15 @@ pub fn start_native_download_cmd(
                             continue;
                         }
 
-                        let seg_dyn_end = dyn_ends_w
-                            .lock()
-                            .ok()
-                            .and_then(|g| g.get(idx).cloned());
-
-                        let attempt_res = stream_url_range_to_file(
+                        let res = stream_url_range_to_file(
                             &ctrl_w,
                             &state_w,
                             &mut rx_w,
                             &url_w,
                             start_cursor,
                             Some(seg_end),
-                            seg_dyn_end,
                             &hdrs_w,
-                            chosen_ip,
+                            iface_ip,
                             file_w.clone(),
                             |n| {
                                 since_w.fetch_add(n, Ordering::Relaxed);
@@ -3427,177 +3023,46 @@ pub fn start_native_download_cmd(
                             },
                             |n| {
                                 if let Ok(mut guard) = segs_w.lock() {
-                                    if let Some(seg) = guard.get_mut(idx) {
-                                        let cur_len =
-                                            seg.end_byte.saturating_sub(seg.start_byte) + 1;
-                                        seg.downloaded_bytes =
-                                            seg.downloaded_bytes.saturating_add(n).min(cur_len);
-                                    }
-                                    let total_dl: u64 =
-                                        guard.iter().map(|s| s.downloaded_bytes).sum();
-                                    dl_w.store(total_dl, Ordering::Relaxed);
+                                    let seg = &mut guard[idx];
+                                    seg.downloaded_bytes =
+                                        (seg.downloaded_bytes + n).min(seg_len);
                                 }
+                                dl_w.fetch_add(n, Ordering::Relaxed);
                             },
                         )
-                        .await;
+                        .await?;
 
-                        if ctrl_w.paused.load(Ordering::Relaxed)
-                            || ctrl_w.cancelled.load(Ordering::Relaxed)
-                        {
-                            break;
+                        if res.status == 410 {
+                            return Err((Some(410), "HTTP 410 Gone".to_string()));
                         }
-
-                        match attempt_res {
-                            Ok(res) => {
-                                if let Some(ref ip_s) = iface_ip_str {
-                                    if let Ok(mut h) = health_w.lock() {
-                                        h.remove(ip_s);
-                                    }
-                                }
-                                avoid_ip = None;
-                                if res.status == 410 {
-                                    if let Ok(mut f) = fatal_w.lock() {
-                                        if f.is_none() {
-                                            *f = Some((Some(410), "HTTP 410 Gone".to_string()));
-                                        }
-                                    }
-                                    let _ = ctrl_w.cancel_tx.send(true);
-                                    break;
-                                }
-                                let (seg_dl_after, seg_len_now) = segs_w
-                                    .lock()
-                                    .ok()
-                                    .and_then(|g| {
-                                        g.get(idx).map(|s| {
-                                            let l = s.end_byte.saturating_sub(s.start_byte) + 1;
-                                            (s.downloaded_bytes, l)
-                                        })
-                                    })
-                                    .unwrap_or((seg_dl.saturating_add(res.bytes_written), seg_len));
-                                if seg_dl_after >= seg_len_now {
-                                    if let Ok(mut guard) = segs_w.lock() {
-                                        if let Some(s) = guard.get_mut(idx) {
-                                            s.downloaded_bytes = seg_len_now;
-                                            s.state = "done".into();
-                                        }
-                                        let total_dl: u64 =
-                                            guard.iter().map(|s| s.downloaded_bytes).sum();
-                                        dl_w.store(total_dl, Ordering::Relaxed);
-                                    }
-                                } else {
-                                    // Server closed connection early before seg_end; retry remaining bytes
-                                    let attempt = if let Ok(mut rt) = retries_w.lock() {
-                                        rt[idx] += 1;
-                                        rt[idx]
-                                    } else {
-                                        MAX_SEG_RETRIES + 1
-                                    };
-                                    if attempt <= MAX_SEG_RETRIES {
-                                        if let Ok(mut guard) = segs_w.lock() {
-                                            guard[idx].state = "idle".into();
-                                        }
-                                        let backoff = Duration::from_millis((400 * attempt as u64).min(4000));
-                                        tokio::select! {
-                                            _ = tokio::time::sleep(backoff) => {},
-                                            _ = rx_w.changed() => break,
-                                        }
-                                        if let Ok(mut q) = queue_w.lock() {
-                                            q.push_back(idx);
-                                        }
-                                    } else {
-                                        let msg = format!(
-                                            "Segment {} ended prematurely ({}/{})",
-                                            idx, seg_dl_after, seg_len
-                                        );
-                                        if let Ok(mut f) = fatal_w.lock() {
-                                            if f.is_none() {
-                                                *f = Some((None, msg));
-                                            }
-                                        }
-                                        let _ = ctrl_w.cancel_tx.send(true);
-                                        break;
-                                    }
-                                }
-                            }
-                            Err((code_opt, msg)) => {
-                                let msg_low = msg.to_ascii_lowercase();
-                                let is_fatal_http = matches!(
-                                    code_opt,
-                                    Some(401 | 403 | 404 | 410 | 416 | 451 | 200)
-                                );
-                                let is_disk_err = msg_low.contains("space")
-                                    || msg_low.contains("permission denied")
-                                    || msg_low.contains("read-only")
-                                    || msg_low.contains("disk full");
-
-                                if is_fatal_http || is_disk_err {
-                                    if let Ok(mut f) = fatal_w.lock() {
-                                        if f.is_none() {
-                                            *f = Some((code_opt, msg));
-                                        }
-                                    }
-                                    let _ = ctrl_w.cancel_tx.send(true);
-                                    break;
-                                }
-
-                                let is_family_mismatch = msg_low.contains("family mismatch");
-                                if let Some(failed_ip) = chosen_ip {
-                                    if let Ok(mut h) = health_w.lock() {
-                                        let entry = h.entry(failed_ip.to_string()).or_insert((0, None));
-                                        entry.0 = entry.0.saturating_add(1);
-                                        if is_family_mismatch || entry.0 >= 2 {
-                                            let secs = (8 * entry.0 as u64).min(30);
-                                            entry.1 = Some(Instant::now() + Duration::from_secs(secs));
-                                        }
-                                    }
-                                    avoid_ip = Some(failed_ip);
-                                }
-
-                                let attempt = if let Ok(mut rt) = retries_w.lock() {
-                                    rt[idx] += 1;
-                                    rt[idx]
-                                } else {
-                                    MAX_SEG_RETRIES + 1
-                                };
-                                if attempt <= MAX_SEG_RETRIES {
-                                    if let Ok(mut guard) = segs_w.lock() {
-                                        guard[idx].state = "idle".into();
-                                    }
-                                    let backoff =
-                                        Duration::from_millis((400 * attempt as u64).min(4000));
-                                    tokio::select! {
-                                        _ = tokio::time::sleep(backoff) => {},
-                                        _ = rx_w.changed() => break,
-                                    }
-                                    if let Ok(mut q) = queue_w.lock() {
-                                        q.push_back(idx);
-                                    }
-                                } else {
-                                    if let Ok(mut f) = fatal_w.lock() {
-                                        if f.is_none() {
-                                            *f = Some((code_opt, msg));
-                                        }
-                                    }
-                                    let _ = ctrl_w.cancel_tx.send(true);
-                                    break;
-                                }
+                        if !ctrl_w.paused.load(Ordering::Relaxed)
+                            && !ctrl_w.cancelled.load(Ordering::Relaxed)
+                        {
+                            if let Ok(mut guard) = segs_w.lock() {
+                                guard[idx].downloaded_bytes = seg_len;
+                                guard[idx].state = "done".into();
                             }
                         }
                     }
+                    Ok(())
                 }));
             }
 
             let mut agg: Result<(), (Option<u16>, String)> = Ok(());
             for h in handles {
-                if let Err(e) = h.await {
-                    if agg.is_ok() {
-                        agg = Err((None, e.to_string()));
+                match h.await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        if agg.is_ok() {
+                            let _ = ctrl.cancel_tx.send(true);
+                            agg = Err(e);
+                        }
                     }
-                }
-            }
-            if let Ok(f) = fatal_err.lock() {
-                if let Some(err) = f.clone() {
-                    agg = Err(err);
+                    Err(e) => {
+                        if agg.is_ok() {
+                            agg = Err((None, e.to_string()));
+                        }
+                    }
                 }
             }
             agg
@@ -3625,7 +3090,6 @@ pub fn start_native_download_cmd(
                 &mut rx_s,
                 &target_url,
                 0,
-                None,
                 None,
                 &headers,
                 iface_ip,
@@ -3918,17 +3382,13 @@ fn base32_to_hex(b32: &str) -> Option<String> {
     Some(hex::encode(bytes))
 }
 
-fn re_magnet_btih() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)xt=urn:btih:([a-zA-Z0-9]+)").unwrap())
-}
-
 fn extract_magnet_info_hash_hex(uri: &str) -> Option<String> {
     let trimmed = uri.trim();
     if !trimmed.to_ascii_lowercase().starts_with("magnet:") {
         return None;
     }
-    let caps = re_magnet_btih().captures(trimmed)?;
+    let re = Regex::new(r"(?i)xt=urn:btih:([a-zA-Z0-9]+)").ok()?;
+    let caps = re.captures(trimmed)?;
     let raw = caps.get(1)?.as_str();
     if raw.len() == 40 && raw.chars().all(|c| c.is_ascii_hexdigit()) {
         return Some(raw.to_lowercase());
@@ -3980,20 +3440,11 @@ fn sanitize_torrent_folder_name(raw: &str) -> String {
         .trim_end_matches(|c| c == '.' || c == ' ')
         .trim()
         .to_string();
-    let mut name = if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
         "torrent_download".to_string()
     } else {
         cleaned.chars().take(180).collect()
-    };
-    let stem_upper = name.split('.').next().unwrap_or(&name).to_ascii_uppercase();
-    const RESERVED: &[&str] = &[
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
-        "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    ];
-    if RESERVED.contains(&stem_upper.as_str()) {
-        name = format!("_{}", name);
     }
-    name
 }
 
 enum BencodeVal<'a> {
@@ -4061,14 +3512,11 @@ fn parse_bencode_val<'a>(buf: &'a [u8], pos: &mut usize, depth: usize) -> Option
             let len_str = std::str::from_utf8(&buf[start..*pos]).ok()?;
             let len = len_str.parse::<usize>().ok()?;
             *pos += 1;
-            let Some(end) = pos.checked_add(len) else {
-                return None;
-            };
-            if end > buf.len() {
+            if *pos + len > buf.len() {
                 return None;
             }
-            let slice = &buf[*pos..end];
-            *pos = end;
+            let slice = &buf[*pos..*pos + len];
+            *pos += len;
             Some(BencodeVal::Bytes(slice))
         }
         _ => None,
@@ -4238,9 +3686,7 @@ fn snapshot_existing_torrent_files(dirs: &[&PathBuf]) -> std::collections::HashS
                 let p = entry.path();
                 if p.extension()
                     .and_then(|e| e.to_str())
-                    .map(|e| {
-                        e.eq_ignore_ascii_case("torrent") || e.eq_ignore_ascii_case("aria2")
-                    })
+                    .map(|e| e.eq_ignore_ascii_case("torrent"))
                     .unwrap_or(false)
                 {
                     set.insert(p);
@@ -4340,21 +3786,11 @@ fn cleanup_completed_torrent_files(
             let fname_lower = fname.to_ascii_lowercase();
 
             if fname_lower.ends_with(".aria2") && in_task_dirs(dir) {
+                let is_newly_created = !pre_existing_torrents.contains(&p);
                 let hash_aria2 = info_hash_hex
                     .map(|h| fname_lower == format!("{}.aria2", h.to_ascii_lowercase()))
                     .unwrap_or(false);
-                let retained_stem_aria2 = retained_torrent_file
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .map(|s| {
-                        let stem_low = s.to_ascii_lowercase();
-                        fname_lower == format!("{}.aria2", stem_low)
-                            || fname_lower.starts_with(&format!("{}.", stem_low))
-                    })
-                    .unwrap_or(false);
-                let dir_own_aria2 =
-                    dir == resolved_dir && !pre_existing_torrents.contains(&p);
-                if hash_aria2 || retained_stem_aria2 || dir_own_aria2 {
+                if hash_aria2 || is_newly_created {
                     let _ = std::fs::remove_file(&p);
                 }
                 continue;
@@ -4411,53 +3847,6 @@ fn cleanup_completed_torrent_files(
     }
 }
 
-fn parse_torrent_total_bytes(bytes: &[u8], selected_indexes: Option<&[usize]>) -> u64 {
-    let mut pos = 0usize;
-    let Some(root) = parse_bencode_val(bytes, &mut pos, 0) else {
-        return 0;
-    };
-    let BencodeVal::Dict(root_entries) = root else {
-        return 0;
-    };
-    let Some((_, BencodeVal::Dict(info_entries))) =
-        root_entries.into_iter().find(|(k, _)| *k == b"info")
-    else {
-        return 0;
-    };
-    let selected_set: Option<HashSet<usize>> = selected_indexes
-        .filter(|s| !s.is_empty())
-        .map(|s| s.iter().copied().collect());
-    for (k, v) in &info_entries {
-        if *k == b"length" {
-            if let BencodeVal::Int(n) = v {
-                return (*n).max(0) as u64;
-            }
-        }
-        if *k == b"files" {
-            if let BencodeVal::List(items) = v {
-                let mut sum: u64 = 0;
-                for (idx0, item) in items.iter().enumerate() {
-                    let idx1 = idx0 + 1;
-                    if let Some(ref set) = selected_set {
-                        if !set.contains(&idx1) {
-                            continue;
-                        }
-                    }
-                    if let BencodeVal::Dict(fields) = item {
-                        if let Some((_, BencodeVal::Int(n))) =
-                            fields.iter().find(|(fk, _)| *fk == b"length")
-                        {
-                            sum = sum.saturating_add((*n).max(0) as u64);
-                        }
-                    }
-                }
-                return sum;
-            }
-        }
-    }
-    0
-}
-
 pub async fn start_torrent_download_cmd(
     app: AppHandle,
     state: Arc<AppState>,
@@ -4470,40 +3859,9 @@ pub async fn start_torrent_download_cmd(
             "error": crate::blocklist::BLOCKED_ADULT_ERROR
         });
     }
-    // Atomically reserve task_id before spawning to prevent duplicate aria2c processes on double-click
-    let (stop_tx, mut stop_rx) = watch::channel(false);
-    let rpc_port_opt = crate::aria2_rpc::pick_ephemeral_port();
-    let rpc_secret = if rpc_port_opt.is_some() {
-        crate::aria2_rpc::generate_rpc_secret()
-    } else {
-        String::new()
-    };
-    let t_ctrl = Arc::new(TorrentCtrl {
-        child_pid: AtomicU32::new(0),
-        stop_tx,
-        rpc_port: AtomicU16::new(rpc_port_opt.unwrap_or(0)),
-        rpc_secret: Mutex::new(rpc_secret.clone()),
-    });
-    if let Ok(mut g) = state.torrent_processes.lock() {
-        if g.contains_key(&params.task_id) {
-            return json!({ "ok": true, "alreadyRunning": true, "engine": "aria2c" });
-        }
-        g.insert(params.task_id.clone(), t_ctrl.clone());
-    }
-    let release_slot = |st: &Arc<AppState>, tid: &str, mine: &Arc<TorrentCtrl>| {
-        if let Ok(mut g) = st.torrent_processes.lock() {
-            if let Some(cur) = g.get(tid) {
-                if Arc::ptr_eq(cur, mine) {
-                    g.remove(tid);
-                }
-            }
-        }
-    };
-
     let aria_bin = match resolve_bundled_binary(&app, "aria2c") {
         Ok(p) => p,
         Err(err) => {
-            release_slot(&state, &params.task_id, &t_ctrl);
             return json!({
                 "ok": false,
                 "engine": "fallback",
@@ -4655,48 +4013,16 @@ pub async fn start_torrent_download_cmd(
         }
     }
 
-    let expected_total_bytes = torrent_bytes_opt
-        .as_deref()
-        .map(|b| parse_torrent_total_bytes(b, params.selected_file_indexes.as_deref()))
-        .unwrap_or(0);
-    if expected_total_bytes > 0 {
-        if let Err(disk_msg) =
-            crate::diagnostics::check_free_disk_space(&resolved_dir, expected_total_bytes)
-        {
-            release_slot(&state, &params.task_id, &t_ctrl);
-            return json!({
-                "ok": false,
-                "engine": "disk",
-                "error": disk_msg
-            });
-        }
-    }
-
-    let seed_after_complete = params.seed_after_complete.unwrap_or(false);
-    // Sequential torrent download defaults to ON per user preference
-    let sequential_mode = params.sequential.unwrap_or(true);
-    let dht_file_path = meta_cache_dir.join("dht.dat");
+    let _seed_after_complete = params.seed_after_complete.unwrap_or(false);
+    let sequential_mode = params.sequential.unwrap_or(false);
     let mut args = vec![
-        if seed_after_complete {
-            "--seed-ratio=1.0".into()
-        } else {
-            "--seed-time=0".into()
-        },
+        "--seed-time=0".into(),
         "--summary-interval=1".into(),
-        "--show-console-readout=true".into(),
-        "--truncate-console-readout=false".into(),
-        "--console-log-level=warn".into(),
-        "--human-readable=true".into(),
-        "--auto-file-renaming=false".into(),
         "--follow-torrent=true".into(),
+        "--bt-save-metadata=true".into(),
         "--continue=true".into(),
         "--file-allocation=none".into(),
         "--enable-dht=true".into(),
-        "--dht-entry-point=router.bittorrent.com:6881".into(),
-        "--dht-file-path".into(),
-        dht_file_path.to_string_lossy().to_string(),
-        "--listen-port=6881-6999".into(),
-        "--dht-listen-port=6881-6999".into(),
         "--bt-enable-lpd=true".into(),
         "--enable-peer-exchange=true".into(),
         "--bt-max-peers=120".into(),
@@ -4710,45 +4036,6 @@ pub async fn start_torrent_download_cmd(
         "--dir".into(),
         resolved_dir.to_string_lossy().to_string(),
     ];
-    if let Some(port) = rpc_port_opt {
-        args.push("--enable-rpc=true".into());
-        args.push("--rpc-listen-all=false".into());
-        args.push(format!("--rpc-listen-port={}", port));
-        args.push(format!("--rpc-secret={}", rpc_secret));
-    }
-    // aria2c only supports binding to one network adapter via --interface (no multi-NIC striping).
-    if let Some(primary_ip) = params
-        .bound_interface_ips
-        .as_ref()
-        .and_then(|list| list.iter().find(|ip| ip.parse::<IpAddr>().is_ok()))
-    {
-        args.push(format!("--interface={}", primary_ip.trim()));
-        crate::diagnostics::log_event(
-            "INFO",
-            "torrent",
-            &format!(
-                "Task {} binding aria2c to primary interface {} (single-NIC limit; totalBytes={})",
-                params.task_id,
-                primary_ip.trim(),
-                expected_total_bytes
-            ),
-        );
-    } else {
-        crate::diagnostics::log_event(
-            "INFO",
-            "torrent",
-            &format!(
-                "Task {} starting aria2c (sequential={}, expectedBytes={}, rpcPort={})",
-                params.task_id,
-                sequential_mode,
-                expected_total_bytes,
-                rpc_port_opt.unwrap_or(0)
-            ),
-        );
-    }
-    if !input_from_local_file {
-        args.push("--bt-save-metadata=true".into());
-    }
 
     if sequential_mode {
         args.push("--bt-prioritize-piece=head,tail".into());
@@ -4759,14 +4046,8 @@ pub async fn start_torrent_download_cmd(
     }
 
     if let Some((_, true, ref rel_files)) = layout {
-        let mut arg_chars: usize = args.iter().map(|s| s.len() + 3).sum();
         for (idx0, rel_path) in rel_files.iter().enumerate() {
-            let entry = format!("--index-out={}={}", idx0 + 1, rel_path);
-            if arg_chars + entry.len() + 3 > 20_000 {
-                break;
-            }
-            arg_chars += entry.len() + 3;
-            args.push(entry);
+            args.push(format!("--index-out={}={}", idx0 + 1, rel_path));
         }
     }
 
@@ -4795,18 +4076,13 @@ pub async fn start_torrent_download_cmd(
     }
     if let Ok(cfg) = state.proxy_config.lock() {
         if let Some(proxy_url) = get_proxy_url(&cfg) {
-            let low = proxy_url.to_ascii_lowercase();
-            // aria2c only supports HTTP/HTTPS proxies for --all-proxy, never SOCKS5
-            if low.starts_with("http://") || low.starts_with("https://") {
-                args.push("--all-proxy".into());
-                args.push(proxy_url);
-            }
+            args.push("--all-proxy".into());
+            args.push(proxy_url);
         }
     }
     if !input_from_local_file {
         let trimmed_input = input_arg.trim().to_string();
         if trimmed_input.is_empty() || trimmed_input.starts_with('-') {
-            release_slot(&state, &params.task_id, &t_ctrl);
             return json!({
                 "ok": false,
                 "engine": "invalid",
@@ -4816,7 +4092,6 @@ pub async fn start_torrent_download_cmd(
         let lower_input = trimmed_input.to_ascii_lowercase();
         if lower_input.starts_with("magnet:") {
             if info_hash_hex.is_none() {
-                release_slot(&state, &params.task_id, &t_ctrl);
                 return json!({
                     "ok": false,
                     "engine": "invalid",
@@ -4825,7 +4100,6 @@ pub async fn start_torrent_download_cmd(
             }
         } else if lower_input.starts_with("http://") || lower_input.starts_with("https://") {
             if resolve_safe_target(&trimmed_input, None).await.is_err() {
-                release_slot(&state, &params.task_id, &t_ctrl);
                 return json!({
                     "ok": false,
                     "engine": "blocked",
@@ -4840,7 +4114,6 @@ pub async fn start_torrent_download_cmd(
                 .map(|e| e.eq_ignore_ascii_case("torrent"))
                 .unwrap_or(false);
             if !is_torrent_ext || !pb.is_file() {
-                release_slot(&state, &params.task_id, &t_ctrl);
                 return json!({
                     "ok": false,
                     "engine": "invalid",
@@ -4856,13 +4129,12 @@ pub async fn start_torrent_download_cmd(
     let mut cmd = Command::new(&aria_bin);
     cmd.args(&args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::null());
     hide_tokio_cmd_window(&mut cmd);
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            release_slot(&state, &params.task_id, &t_ctrl);
             return json!({
                 "ok": false,
                 "engine": "fallback",
@@ -4871,15 +4143,21 @@ pub async fn start_torrent_download_cmd(
         }
     };
 
+    let (stop_tx, mut stop_rx) = watch::channel(false);
     let pid = child.id().unwrap_or(0);
-    t_ctrl.child_pid.store(pid, Ordering::Release);
+    let t_ctrl = Arc::new(TorrentCtrl {
+        child_pid: AtomicU32::new(pid),
+        stop_tx,
+    });
+
+    if let Ok(mut g) = state.torrent_processes.lock() {
+        g.insert(params.task_id.clone(), t_ctrl);
+    }
 
     let pre_existing_torrents =
         snapshot_existing_torrent_files(&[&resolved_dir, &task_save_dir, &parent_dir]);
 
     let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let stderr_tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::with_capacity(12)));
     let app_c = app.clone();
     let state_c = state.clone();
     let tid = params.task_id.clone();
@@ -4894,111 +4172,24 @@ pub async fn start_torrent_download_cmd(
     let torrent_bytes_c = torrent_bytes_opt.clone();
     let info_hash_c = info_hash_hex.clone();
     let source_uri_c = params.source_uri.clone();
-    let t_ctrl_c = t_ctrl.clone();
 
     tokio::spawn(async move {
-        let err_tail_r = stderr_tail.clone();
-        let err_task = tokio::spawn(async move {
-            let Some(err_stream) = stderr else { return };
-            let mut lines = BufReader::new(err_stream).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let t = line.trim();
-                if !t.is_empty() {
-                    if let Ok(mut tail) = err_tail_r.lock() {
-                        if tail.len() >= 10 {
-                            tail.pop_front();
-                        }
-                        tail.push_back(t.to_string());
-                    }
-                }
-            }
-        });
-
-        let rpc_active = Arc::new(AtomicBool::new(false));
-        let (rpc_stop_tx, mut rpc_stop_rx) = watch::channel(false);
-        let rpc_task = tokio::spawn({
-            let app_r = app_c.clone();
-            let tid_r = tid.clone();
-            let dt_r = dir_torrent_file.clone();
-            let cm_r = cached_meta_file.clone();
-            let rf_r = retained_torrent_file.clone();
-            let rpc_active_r = rpc_active.clone();
-            let rpc_secret_r = rpc_secret.clone();
-            async move {
-                let Some(port) = rpc_port_opt else { return };
-                let Some(rpc) = crate::aria2_rpc::Aria2RpcClient::from_port_secret(port, rpc_secret_r)
-                else {
-                    return;
-                };
-                let mut speed_win = SpeedEtaWindow::new();
-                let mut tick = tokio::time::interval(Duration::from_millis(1000));
-                loop {
-                    tokio::select! {
-                        _ = tick.tick() => {
-                            copy_torrent_meta_if_ready(dt_r.as_ref(), cm_r.as_ref(), Some(&rf_r));
-                            let active = rpc.tell_active().await;
-                            let Ok(active_list) = active else {
-                                continue;
-                            };
-                            let waiting_list = rpc.tell_waiting(0, 16).await.unwrap_or_default();
-                            let stopped_list = rpc.tell_stopped(0, 16).await.unwrap_or_default();
-                            let Some(st) = crate::aria2_rpc::pick_primary_torrent_status(
-                                &active_list,
-                                &waiting_list,
-                                &stopped_list,
-                            ) else {
-                                continue;
-                            };
-                            rpc_active_r.store(true, Ordering::Release);
-                            let remaining = st.total_length.saturating_sub(st.completed_length);
-                            let (speed_bps, eta_seconds) =
-                                speed_win.push(st.download_speed, remaining, 0);
-                            let share_ratio = if st.completed_length > 0 {
-                                (st.upload_length as f64) / (st.completed_length as f64)
-                            } else {
-                                0.0
-                            };
-                            let files_json = crate::aria2_rpc::files_to_json(&st.files);
-                            let _ = app_r.emit(
-                                "torrent:progress",
-                                json!({
-                                    "taskId": tid_r,
-                                    "downloadedBytes": st.completed_length,
-                                    "totalBytes": st.total_length,
-                                    "speedBps": speed_bps,
-                                    "etaSeconds": eta_seconds,
-                                    "peersCount": st.connections,
-                                    "seedsCount": st.num_seeders,
-                                    "uploadSpeedBps": st.upload_speed,
-                                    "uploadedBytes": st.upload_length,
-                                    "shareRatio": share_ratio,
-                                    "files": files_json,
-                                }),
-                            );
-                        }
-                        _ = rpc_stop_rx.changed() => break,
-                    }
-                }
-            }
-        });
-
         let out_task = tokio::spawn({
             let app_o = app_c.clone();
             let tid_o = tid.clone();
             let dt_o = dir_torrent_file.clone();
             let cm_o = cached_meta_file.clone();
             let rf_o = retained_torrent_file.clone();
-            let rpc_active_o = rpc_active.clone();
             async move {
                 let Some(out) = stdout else { return };
                 let mut lines = BufReader::new(out).lines();
                 let re_dl = Regex::new(
-                    r"(?i)([\d.]+)(B|KiB|MiB|GiB|TiB|KB|MB|GB|TB)/([\d.]+)(B|KiB|MiB|GiB|TiB|KB|MB|GB|TB)",
+                    r"(?i)([\d.]+)(B|KiB|MiB|GiB)/([\d.]+)(B|KiB|MiB|GiB)",
                 )
                 .ok();
-                let re_spd = Regex::new(r"(?i)DL:([\d.]+)(B|KiB|MiB|GiB|TiB|KB|MB|GB|TB)").ok();
-                let re_up = Regex::new(r"(?i)UP:([\d.]+)(B|KiB|MiB|GiB|TiB|KB|MB|GB|TB)").ok();
-                let re_up_total = Regex::new(r"(?i)UP:[\d.]+(?:B|KiB|MiB|GiB|TiB|KB|MB|GB|TB)\(([\d.]+)(B|KiB|MiB|GiB|TiB|KB|MB|GB|TB)\)").ok();
+                let re_spd = Regex::new(r"(?i)DL:([\d.]+)(B|KiB|MiB|GiB)").ok();
+                let re_up = Regex::new(r"(?i)UP:([\d.]+)(B|KiB|MiB|GiB)").ok();
+                let re_up_total = Regex::new(r"(?i)UP:[\d.]+(?:B|KiB|MiB|GiB)\(([\d.]+)(B|KiB|MiB|GiB)\)").ok();
                 let re_cn = Regex::new(r"(?i)CN:(\d+)").ok();
                 let re_sd = Regex::new(r"(?i)SD:(\d+)").ok();
                 let mut speed_win = SpeedEtaWindow::new();
@@ -5009,9 +4200,6 @@ pub async fn start_torrent_download_cmd(
 
                 while let Ok(Some(line)) = lines.next_line().await {
                     copy_torrent_meta_if_ready(dt_o.as_ref(), cm_o.as_ref(), Some(&rf_o));
-                    if rpc_active_o.load(Ordering::Acquire) {
-                        continue;
-                    }
                     let dl_cap = re_dl.as_ref().and_then(|r| r.captures(&line));
                     let is_seed_line = dl_cap.is_none() && line.contains("SEED(");
                     if dl_cap.is_some() || is_seed_line {
@@ -5102,104 +4290,47 @@ pub async fn start_torrent_download_cmd(
         let code_res = tokio::select! {
             st = child.wait() => Some(st),
             _ = stop_rx.changed() => {
-                // Request graceful RPC pause + shutdown so aria2c flushes its .aria2 resume file
-                if let Some(port) = rpc_port_opt {
-                    if let Some(rpc) = crate::aria2_rpc::Aria2RpcClient::from_port_secret(port, rpc_secret.clone()) {
-                        rpc.pause_all().await;
-                        rpc.shutdown().await;
-                    }
+                if let Some(p) = child.id() {
+                    kill_process_tree(p);
                 }
-                let exited = tokio::time::timeout(Duration::from_millis(1800), child.wait()).await;
-                if exited.is_err() {
-                    if let Some(p) = child.id() {
-                        kill_process_tree(p);
-                    }
-                    let _ = child.kill().await;
-                }
+                let _ = child.kill().await;
                 None
             }
         };
-        let _ = rpc_stop_tx.send(true);
-        let _ = rpc_task.await;
         let _ = out_task.await;
-        let _ = err_task.await;
         copy_torrent_meta_if_ready(
             dir_torrent_file_c.as_ref(),
             cached_meta_file_c.as_ref(),
             Some(&retained_torrent_file_c),
         );
         if let Ok(mut g) = state_c.torrent_processes.lock() {
-            if let Some(cur) = g.get(&tid) {
-                if Arc::ptr_eq(cur, &t_ctrl_c) {
-                    g.remove(&tid);
-                }
-            }
+            g.remove(&tid);
         }
 
         if let Some(st) = code_res {
             let code = st.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
             if code == 0 {
-                let rd = resolved_dir_c.clone();
-                let tsd = task_save_dir_c.clone();
-                let pd = parent_dir_c.clone();
-                let mcd = meta_cache_dir_c.clone();
-                let rtf = retained_torrent_file_c.clone();
-                let dtf = dir_torrent_file_c.clone();
-                let ptf = parent_torrent_file_c.clone();
-                let cmf = cached_meta_file_c.clone();
-                let tbytes = torrent_bytes_c.clone();
-                let ih = info_hash_c.clone();
-                let su = source_uri_c.clone();
-                let pet = pre_existing_torrents.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    cleanup_completed_torrent_files(
-                        &rd,
-                        &tsd,
-                        &pd,
-                        &mcd,
-                        &rtf,
-                        dtf.as_ref(),
-                        ptf.as_ref(),
-                        cmf.as_ref(),
-                        tbytes.as_deref(),
-                        ih.as_deref(),
-                        &su,
-                        &pet,
-                    );
-                })
-                .await;
+                cleanup_completed_torrent_files(
+                    &resolved_dir_c,
+                    &task_save_dir_c,
+                    &parent_dir_c,
+                    &meta_cache_dir_c,
+                    &retained_torrent_file_c,
+                    dir_torrent_file_c.as_ref(),
+                    parent_torrent_file_c.as_ref(),
+                    cached_meta_file_c.as_ref(),
+                    torrent_bytes_c.as_deref(),
+                    info_hash_c.as_deref(),
+                    &source_uri_c,
+                    &pre_existing_torrents,
+                );
             }
-            let err_detail = if code == 0 {
-                crate::diagnostics::log_event(
-                    "INFO",
-                    "torrent",
-                    &format!("Task {} completed successfully", tid),
-                );
-                Value::Null
-            } else {
-                let tail_str = stderr_tail
-                    .lock()
-                    .ok()
-                    .map(|t| t.iter().cloned().collect::<Vec<_>>().join(" | "))
-                    .unwrap_or_default();
-                let msg = if tail_str.is_empty() {
-                    format!("aria2c exited with code {}", code)
-                } else {
-                    format!("aria2c exited with code {}: {}", code, tail_str)
-                };
-                crate::diagnostics::log_event(
-                    "ERROR",
-                    "torrent",
-                    &format!("Task {} failed: {}", tid, msg),
-                );
-                json!(msg)
-            };
             let _ = app_c.emit(
                 "torrent:progress",
                 json!({
                     "taskId": tid,
                     "done": code == 0,
-                    "error": err_detail,
+                    "error": if code == 0 { Value::Null } else { json!(format!("aria2c exited with code {}", code)) },
                 }),
             );
         }
@@ -5216,12 +4347,9 @@ pub fn stop_torrent_download_cmd(state: &Arc<AppState>, task_id: &str) -> bool {
         .and_then(|mut g| g.remove(task_id));
     if let Some(ctrl) = ctrl_opt {
         let _ = ctrl.stop_tx.send(true);
-        // If RPC is not configured, kill immediately; otherwise the torrent task flushes via RPC first.
-        if ctrl.rpc_port.load(Ordering::Relaxed) == 0 {
-            let pid = ctrl.child_pid.load(Ordering::Relaxed);
-            if pid != 0 {
-                kill_process_tree(pid);
-            }
+        let pid = ctrl.child_pid.load(Ordering::Relaxed);
+        if pid != 0 {
+            kill_process_tree(pid);
         }
         return true;
     }
@@ -5302,17 +4430,18 @@ pub async fn torrent_fetch_metadata_cmd(
 
     let app_data = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir());
     let meta_cache_dir = app_data.join("torrent-meta");
-    let _ = tokio::fs::create_dir_all(&meta_cache_dir).await;
+    let _ = std::fs::create_dir_all(&meta_cache_dir);
     let cached_meta_file = meta_cache_dir.join(format!("{}.torrent", info_hash_hex));
-    let dht_file_path = meta_cache_dir.join("dht.dat");
 
-    if let Ok(bytes) = tokio::fs::read(&cached_meta_file).await {
-        if bytes.starts_with(b"d") {
-            return json!({
-                "ok": true,
-                "infoHash": info_hash_hex,
-                "torrentBase64": base64::engine::general_purpose::STANDARD.encode(&bytes),
-            });
+    if cached_meta_file.exists() {
+        if let Ok(bytes) = std::fs::read(&cached_meta_file) {
+            if bytes.starts_with(b"d") {
+                return json!({
+                    "ok": true,
+                    "infoHash": info_hash_hex,
+                    "torrentBase64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+                });
+            }
         }
     }
 
@@ -5326,28 +4455,17 @@ pub async fn torrent_fetch_metadata_cmd(
     let mut args = vec![
         "--bt-metadata-only=true".into(),
         "--bt-save-metadata=true".into(),
-        "--bt-stop-timeout=45".into(),
-        "--console-log-level=warn".into(),
+        "--bt-stop-timeout=22".into(),
         "--enable-dht=true".into(),
-        "--dht-entry-point=router.bittorrent.com:6881".into(),
-        "--dht-file-path".into(),
-        dht_file_path.to_string_lossy().to_string(),
-        "--listen-port=6881-6999".into(),
-        "--dht-listen-port=6881-6999".into(),
         "--bt-enable-lpd=true".into(),
-        "--enable-peer-exchange=true".into(),
         "--seed-time=0".into(),
         "--dir".into(),
         meta_cache_dir.to_string_lossy().to_string(),
     ];
     if let Ok(cfg) = state.proxy_config.lock() {
         if let Some(proxy_url) = get_proxy_url(&cfg) {
-            let low = proxy_url.to_ascii_lowercase();
-            // aria2c only supports HTTP/HTTPS proxies for --all-proxy, never SOCKS5
-            if low.starts_with("http://") || low.starts_with("https://") {
-                args.push("--all-proxy".into());
-                args.push(proxy_url);
-            }
+            args.push("--all-proxy".into());
+            args.push(proxy_url);
         }
     }
     if trimmed.starts_with('-') {
@@ -5359,43 +4477,27 @@ pub async fn torrent_fetch_metadata_cmd(
     let mut cmd = Command::new(&aria_bin);
     cmd.args(&args)
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .kill_on_drop(true);
     hide_tokio_cmd_window(&mut cmd);
 
-    let out_res = tokio::time::timeout(Duration::from_secs(50), cmd.output()).await;
+    let _ = tokio::time::timeout(Duration::from_secs(26), cmd.output()).await;
 
-    if let Ok(bytes) = tokio::fs::read(&cached_meta_file).await {
-        if bytes.starts_with(b"d") {
-            return json!({
-                "ok": true,
-                "infoHash": info_hash_hex,
-                "torrentBase64": base64::engine::general_purpose::STANDARD.encode(&bytes),
-            });
+    if cached_meta_file.exists() {
+        if let Ok(bytes) = std::fs::read(&cached_meta_file) {
+            if bytes.starts_with(b"d") {
+                return json!({
+                    "ok": true,
+                    "infoHash": info_hash_hex,
+                    "torrentBase64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+                });
+            }
         }
     }
 
-    let err_hint = match out_res {
-        Ok(Ok(out)) => {
-            let s = String::from_utf8_lossy(&out.stderr);
-            s.lines()
-                .rev()
-                .map(str::trim)
-                .find(|l| !l.is_empty())
-                .unwrap_or("")
-                .to_string()
-        }
-        Ok(Err(e)) => e.to_string(),
-        Err(_) => "Timed out waiting for DHT/peers (check firewall ports 6881-6999)".to_string(),
-    };
-
     json!({
         "ok": false,
-        "error": if err_hint.is_empty() {
-            "Could not retrieve torrent file tree from peers/DHT yet".to_string()
-        } else {
-            format!("Could not retrieve torrent metadata: {}", err_hint)
-        }
+        "error": "Could not retrieve torrent file tree from peers/DHT yet"
     })
 }
 

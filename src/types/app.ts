@@ -52,10 +52,6 @@ export interface TorrentFileEntry {
   index?: number;
   path: string;
   length: number;
-  completedBytes?: number;
-  selected?: boolean;
-  status?: "downloading" | "pending" | "complete" | "skipped";
-  pct?: number;
 }
 
 export type NetworkInterfaceType = "wifi" | "ethernet" | "usb" | "other";
@@ -186,7 +182,6 @@ export interface AppSettings {
   launchAtStartup?: boolean;
   taskViewMode?: "list" | "columns";
   autoCaptureTorrentLinks?: boolean;
-  torrentSequentialDefault?: boolean;
   videoButtonStyle?: "tab" | "watermark";
   watermarkCorner?: "left" | "right";
   videoTabTheme?: VideoTabTheme;

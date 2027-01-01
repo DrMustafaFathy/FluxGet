@@ -56,12 +56,7 @@ function bytesToHex(bytes: Uint8Array): string {
     .join("");
 }
 
-const MAX_BENCODE_DEPTH = 32;
-
-function decodeBencode(buf: Uint8Array, start = 0, depth = 0): DecodeResult {
-  if (depth > MAX_BENCODE_DEPTH) {
-    throw new Error("Bencode nesting depth exceeded");
-  }
+function decodeBencode(buf: Uint8Array, start = 0): DecodeResult {
   if (start >= buf.length) {
     throw new Error("Unexpected end of bencode stream");
   }
@@ -82,7 +77,7 @@ function decodeBencode(buf: Uint8Array, start = 0, depth = 0): DecodeResult {
     let infoStart: number | undefined;
     let infoEnd: number | undefined;
     while (idx < buf.length && buf[idx] !== 0x65) {
-      const res = decodeBencode(buf, idx, depth + 1);
+      const res = decodeBencode(buf, idx);
       arr.push(res.value);
       if (res.infoStart !== undefined) {
         infoStart = res.infoStart;
@@ -96,22 +91,20 @@ function decodeBencode(buf: Uint8Array, start = 0, depth = 0): DecodeResult {
 
   // Dictionary: d...e
   if (ch === 0x64) {
-    const dict: { [key: string]: BencodeValue } = Object.create(null);
+    const dict: { [key: string]: BencodeValue } = {};
     let idx = start + 1;
     let infoStart: number | undefined;
     let infoEnd: number | undefined;
 
     while (idx < buf.length && buf[idx] !== 0x65) {
-      const keyRes = decodeBencode(buf, idx, depth + 1);
+      const keyRes = decodeBencode(buf, idx);
       if (!(keyRes.value instanceof Uint8Array)) {
         throw new Error("Bencode dictionary key must be bytes");
       }
       const key = bytesToUtf8(keyRes.value);
       const valStart = keyRes.nextIndex;
-      const valRes = decodeBencode(buf, valStart, depth + 1);
-      if (key !== "__proto__" && key !== "constructor" && key !== "prototype") {
-        dict[key] = valRes.value;
-      }
+      const valRes = decodeBencode(buf, valStart);
+      dict[key] = valRes.value;
 
       if (key === "info" && infoStart === undefined) {
         infoStart = valStart;
@@ -220,26 +213,6 @@ export async function parseTorrentBuffer(buffer: ArrayBuffer, fallbackName = "to
   };
 }
 
-function base32ToHex(input: string): string | null {
-  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-  const clean = input.trim().toUpperCase().replace(/=+$/, "");
-  if (clean.length !== 32) return null;
-  let bits = 0;
-  let bitCount = 0;
-  const out: number[] = [];
-  for (let i = 0; i < clean.length; i++) {
-    const idx = alphabet.indexOf(clean[i]);
-    if (idx < 0) return null;
-    bits = (bits << 5) | idx;
-    bitCount += 5;
-    if (bitCount >= 8) {
-      out.push((bits >> (bitCount - 8)) & 0xff);
-      bitCount -= 8;
-    }
-  }
-  return out.length === 20 ? bytesToHex(new Uint8Array(out)) : null;
-}
-
 export function parseMagnetUri(uri: string): ParsedTorrentMetadata {
   const trimmed = uri.trim();
   if (!/^magnet:\?/i.test(trimmed)) {
@@ -252,22 +225,12 @@ export function parseMagnetUri(uri: string): ParsedTorrentMetadata {
   for (const xt of xts) {
     const match = xt.match(/^urn:btih:([a-zA-Z0-9]+)$/i);
     if (match) {
-      const raw = match[1];
-      if (raw.length === 40 && /^[a-fA-F0-9]{40}$/.test(raw)) {
-        infoHash = raw.toLowerCase();
-        break;
-      }
-      if (raw.length === 32) {
-        const hex = base32ToHex(raw);
-        if (hex) {
-          infoHash = hex.toLowerCase();
-          break;
-        }
-      }
+      infoHash = match[1].toLowerCase();
+      break;
     }
   }
   if (!infoHash) {
-    throw new Error("Magnet URI missing valid xt=urn:btih infohash");
+    throw new Error("Magnet URI missing xt=urn:btih infohash");
   }
 
   const dn = params.get("dn")?.trim() || `torrent_${infoHash.slice(0, 8)}`;

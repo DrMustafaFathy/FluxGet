@@ -1783,8 +1783,7 @@ export function Expanded({ task, p, l }: { task: DownloadTask; p: Props; l: (typ
                         files={activeTorrentFiles}
                         selectedIndexes={draftSelectedIndexes}
                         onChangeSelected={setDraftSelectedIndexes}
-                        maxHeightClass="max-h-[156px]"
-                        showStatus={true}
+                        maxHeightClass="max-h-[132px]"
                       />
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">

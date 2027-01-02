@@ -148,11 +148,17 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/download/$ytDlpVersion/yt-dlp.exe" -OutFile "$binDir/yt-dlp.exe"
           Verify-FileSha256 -Path "$binDir/yt-dlp.exe" -ExpectedSha256 $ytDlpSha256 -Label "yt-dlp.exe"
 
-          $ffmpegTag = "autobuild-2026-12-05-21-57"
-          $ffmpegAsset = "ffmpeg-N-129585-g292e7e1b8f-win64-gpl.zip"
-          $ffmpegSha256 = "331d284468d55c3646972098b2d4807655547202f6941391ca5c5c15163ddc4f"
+          $ffmpegTag = "latest"
+          $ffmpegAsset = "ffmpeg-master-latest-win64-gpl.zip"
+          $ffmpegBase = "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/$ffmpegTag"
+          Write-Host "Fetching FFmpeg checksums ($ffmpegTag)..."
+          $ffmpegRaw = (Invoke-WebRequest -Uri "$ffmpegBase/checksums.sha256" -UseBasicParsing).Content
+          $ffmpegChecksums = if ($ffmpegRaw -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($ffmpegRaw) } else { [string]$ffmpegRaw }
+          $ffmpegHashLine = ($ffmpegChecksums -split "`r?`n") | Where-Object { $_ -match "\s+\*?$([regex]::Escape($ffmpegAsset))$" } | Select-Object -First 1
+          if (-not $ffmpegHashLine) { throw "SHA256 entry for $ffmpegAsset not found in checksums.sha256" }
+          $ffmpegSha256 = ($ffmpegHashLine -split '\s+')[0].Trim()
           Write-Host "Downloading FFmpeg win64 GPL build ($ffmpegTag)..."
-          Invoke-WebRequest -Uri "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/$ffmpegTag/$ffmpegAsset" -OutFile "ffmpeg.zip"
+          Invoke-WebRequest -Uri "$ffmpegBase/$ffmpegAsset" -OutFile "ffmpeg.zip"
           Verify-FileSha256 -Path "ffmpeg.zip" -ExpectedSha256 $ffmpegSha256 -Label $ffmpegAsset
           Expand-Archive -Path "ffmpeg.zip" -DestinationPath "ffmpeg-tmp" -Force
           $ffmpegExe = Get-ChildItem -Path "ffmpeg-tmp" -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1

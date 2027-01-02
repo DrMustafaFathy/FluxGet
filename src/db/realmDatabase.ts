@@ -410,7 +410,16 @@ declare global {
         sequential?: boolean;
         seedAfterComplete?: boolean;
         uploadLimitKbps?: number;
-      }) => Promise<{ ok: boolean; engine: "aria2c" | "fallback"; error?: string }>;
+        boundInterfaceIps?: string[];
+        interfaceLimitsKbps?: Record<string, number>;
+      }) => Promise<{
+        ok: boolean;
+        engine: "aria2c" | "librqbit" | "fallback";
+        error?: string;
+        boundInterface?: { ip: string; name: string; type: string } | null;
+        boundInterfaces?: Array<{ ip: string; name: string; type: string }>;
+        multiWanSingleAdapter?: boolean;
+      }>;
       stopTorrentDownload?: (taskId: string) => Promise<boolean>;
       fetchTorrentMetadata?: (sourceUri: string) => Promise<{
         ok: boolean;
@@ -533,6 +542,7 @@ declare global {
           done?: boolean;
           sha256?: string;
           error?: string;
+          interfaceStats?: InterfaceTrafficStat[];
         }) => void
       ) => () => void;
     };

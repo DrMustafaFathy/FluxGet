@@ -4,6 +4,7 @@ import { DEFAULT_SETTINGS, realmDb } from "../db/realmDatabase";
 import { AppSettings } from "../types/app";
 import { MiniWindowAction, MiniWindowSnapshot } from "../utils/miniWindow";
 import { MiniWindow } from "./MiniWindow";
+import { MiniWindowPreviewOverlay } from "./MiniWindowPreviewOverlay";
 
 export const MiniWindowPopup: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
@@ -173,6 +174,20 @@ export const MiniWindowPopup: React.FC = () => {
   const handleAction = useCallback((action: MiniWindowAction) => {
     window.fluxRealm?.sendMiniWindowAction?.(action).catch(() => {});
   }, []);
+
+  if (!window.fluxRealm?.getMiniWindowSnapshot) {
+    if (!themeReady) return null;
+    return (
+      <MotionConfig reducedMotion="user">
+        <MiniWindowPreviewOverlay
+          locale={settings.language}
+          settings={settings}
+          isOpen={true}
+          standalonePage
+        />
+      </MotionConfig>
+    );
+  }
 
   if (!snapshot.open || !themeReady) {
     return <div className="pointer-events-none w-0 h-0 overflow-hidden" aria-hidden="true" />;

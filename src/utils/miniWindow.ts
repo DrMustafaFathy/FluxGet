@@ -314,7 +314,7 @@ export function getMiniCategoryColor(
 ): string {
   switch (category) {
     case "active":
-      return "#6366F1";
+      return "#2563EB";
     case "start":
       return "#06B6D4";
     case "paused":

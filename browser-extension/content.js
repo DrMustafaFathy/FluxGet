@@ -1592,39 +1592,82 @@ function positionBarOutsideVideo(video, bar) {
   bar.style.position = "fixed";
   bar.style.display = "flex";
 
+  const isTabMode = styleMode === "tab";
+  if (isTabMode && inFullscreen) {
+    bar.__closeTransientPopovers?.();
+    bar.style.display = "none";
+    return false;
+  }
+
   let effectiveCorner = extensionPrefs.watermarkCorner === "right" ? "right" : "left";
   const occupiedTopCorner = resolveTopRightObstruction(video, playerRect);
   if (occupiedTopCorner && occupiedTopCorner === effectiveCorner) {
     effectiveCorner = effectiveCorner === "right" ? "left" : "right";
   }
 
-  bar.__applyAppearance?.({
-    mode: styleMode,
-    isDark,
-    inward: true,
-    corner: effectiveCorner,
-  });
-
   const defaultW = styleMode === "watermark" ? 32 : 152;
   const defaultH = styleMode === "watermark" ? 32 : 26;
+
+  // Measure preliminary height so we can decide if the bar's fixed spot overlaps the video frame (Download Bar only)
+  const videoDocTop = playerRect.top + (window.scrollY || window.pageYOffset || 0);
+  if (isTabMode) {
+    const prelimH = bar.__getSurfaceSize?.().height || bar.offsetHeight || defaultH;
+    const isAboveExternal = videoDocTop >= prelimH;
+    bar.__applyAppearance?.({
+      mode: styleMode,
+      isDark,
+      inward: !isAboveExternal,
+      corner: effectiveCorner,
+    });
+  } else {
+    bar.__applyAppearance?.({
+      mode: styleMode,
+      isDark,
+      inward: true,
+      corner: effectiveCorner,
+    });
+  }
+
   const barWidth = bar.__getSurfaceSize?.().width || bar.offsetWidth || defaultW;
   const barHeight = bar.__getSurfaceSize?.().height || bar.offsetHeight || defaultH;
-  const topOffset = playerRect.height * 0.05;
-  const sideOffset = playerRect.width * 0.04;
 
-  // Strictly lock to the video player's own coordinates (never slide or clamp on scroll)
-  const rawTop = playerRect.top + topOffset;
-  const rawLeft =
-    effectiveCorner === "right"
-      ? playerRect.right - sideOffset - barWidth
-      : playerRect.left + sideOffset;
+  let rawTop = 0;
+  let rawLeft = 0;
+  let clipTargetRect = visibleRect;
+
+  if (isTabMode) {
+    const scrollY = window.scrollY || window.pageYOffset || 0;
+    // Fixed in document space directly above the video (if the page itself has < barHeight space above the video,
+    // shift down only by the missing pixels at scroll=0, then scroll away naturally without sliding down the video).
+    const barDocTop = Math.max(0, videoDocTop - barHeight);
+    rawTop = barDocTop - scrollY;
+    rawLeft =
+      effectiveCorner === "right"
+        ? playerRect.right - barWidth
+        : playerRect.left;
+    clipTargetRect = {
+      left: Math.max(0, Math.min(playerRect.left, visibleRect.left)),
+      top: 0,
+      right: Math.min(window.innerWidth, Math.max(playerRect.right, visibleRect.right)),
+      bottom: Math.max(playerRect.top, visibleRect.bottom),
+    };
+  } else {
+    // Corner watermark: strictly locked to video player's own corner coordinates (unchanged)
+    const topOffset = playerRect.height * 0.05;
+    const sideOffset = playerRect.width * 0.04;
+    rawTop = playerRect.top + topOffset;
+    rawLeft =
+      effectiveCorner === "right"
+        ? playerRect.right - sideOffset - barWidth
+        : playerRect.left + sideOffset;
+  }
 
   const clipRes = computeOverlayVisibleClip(
     rawLeft,
     rawTop,
     barWidth,
     barHeight,
-    visibleRect,
+    clipTargetRect,
     video,
     playerEl,
     playerRect
@@ -1647,7 +1690,7 @@ function positionBarOutsideVideo(video, bar) {
   );
 
   if (menu) {
-    menu.style.top = `${barHeight + 6}px`;
+    menu.style.top = `${barHeight + (isTabMode ? 4 : 6)}px`;
     if (effectiveCorner === "right") {
       menu.style.right = "0";
       menu.style.left = "auto";
@@ -2045,81 +2088,51 @@ function buildBrandMarkSvg(size, variant, uid) {
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("width", String(size));
   svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("viewBox", "0 0 108 108");
   svg.setAttribute("fill", "none");
   svg.style.display = "block";
   svg.style.flexShrink = "0";
 
-  if (variant === "light-tab") {
+  if (variant === "light-tab" || variant === "brand") {
     const bgRect = document.createElementNS(ns, "rect");
-    bgRect.setAttribute("width", "24");
-    bgRect.setAttribute("height", "24");
-    bgRect.setAttribute("rx", "5.5");
-    bgRect.setAttribute("fill", "#6366F1");
-    svg.appendChild(bgRect);
-  } else if (variant === "brand") {
-    const defs = document.createElementNS(ns, "defs");
-    const bgGradId = `fg_bg_${uid}`;
-    const bgGrad = document.createElementNS(ns, "linearGradient");
-    bgGrad.setAttribute("id", bgGradId);
-    bgGrad.setAttribute("x1", "0");
-    bgGrad.setAttribute("y1", "0");
-    bgGrad.setAttribute("x2", "24");
-    bgGrad.setAttribute("y2", "24");
-    bgGrad.setAttribute("gradientUnits", "userSpaceOnUse");
-    for (const [offset, color] of [
-      ["0%", "#6366F1"],
-      ["100%", "#4F46E5"],
-    ]) {
-      const st = document.createElementNS(ns, "stop");
-      st.setAttribute("offset", offset);
-      st.setAttribute("stop-color", color);
-      bgGrad.appendChild(st);
-    }
-    defs.appendChild(bgGrad);
-    svg.appendChild(defs);
-
-    const bgRect = document.createElementNS(ns, "rect");
-    bgRect.setAttribute("width", "24");
-    bgRect.setAttribute("height", "24");
-    bgRect.setAttribute("rx", "5.5");
-    bgRect.setAttribute("fill", `url(#${bgGradId})`);
+    bgRect.setAttribute("width", "108");
+    bgRect.setAttribute("height", "108");
+    bgRect.setAttribute("rx", "24");
+    bgRect.setAttribute("fill", "#2563EB");
     svg.appendChild(bgRect);
   } else if (variant === "dark") {
     const darkRect = document.createElementNS(ns, "rect");
-    darkRect.setAttribute("x", "0.5");
-    darkRect.setAttribute("y", "0.5");
-    darkRect.setAttribute("width", "23");
-    darkRect.setAttribute("height", "23");
-    darkRect.setAttribute("rx", "5.2");
-    darkRect.setAttribute("fill", "#1E293B");
-    darkRect.setAttribute("stroke", "rgba(255,255,255,0.12)");
-    darkRect.setAttribute("stroke-width", "1");
+    darkRect.setAttribute("x", "2");
+    darkRect.setAttribute("y", "2");
+    darkRect.setAttribute("width", "104");
+    darkRect.setAttribute("height", "104");
+    darkRect.setAttribute("rx", "23");
+    darkRect.setAttribute("fill", "#1A1B23");
+    darkRect.setAttribute("stroke", "#46464E");
+    darkRect.setAttribute("stroke-width", "4");
     svg.appendChild(darkRect);
   } else if (variant === "glyph") {
     svg.style.filter = "drop-shadow(0 1px 2px rgba(0, 0, 0, 0.38))";
   }
 
-  const glyphPaths = [
-    {
-      d: "M6.2 8.3C6.2 6.81 7.41 5.6 8.9 5.6H16.4C16.4 7.35 15.05 8.4 13.2 8.4H9.1C7.6 8.4 6.65 9.15 6.2 10.5V8.3Z",
-      fill: "#F8FAFC",
-    },
-    {
-      d: "M6.2 12.2C6.2 10.8 7.35 9.8 8.8 9.8H13.1C13.1 11.4 11.9 12.4 10.3 12.4H8.9V15.2C8.9 16.85 7.75 17.9 6.2 18.2V12.2Z",
-      fill: "#F8FAFC",
-    },
-    {
-      d: "M13.4 11.6H16V15H17.8L14.7 18.2L11.6 15H13.4V11.6Z",
-      fill: "#22D3EE",
-    },
-  ];
-  for (const def of glyphPaths) {
-    const p = document.createElementNS(ns, "path");
-    p.setAttribute("d", def.d);
-    p.setAttribute("fill", def.fill);
-    svg.appendChild(p);
-  }
+  const tray = document.createElementNS(ns, "path");
+  tray.setAttribute(
+    "d",
+    "M39 37H37C31.4772 37 27 41.4772 27 47V70C27 75.5228 31.4772 80 37 80H71C76.5228 80 81 75.5228 81 70V47C81 41.4772 76.5228 37 71 37H69"
+  );
+  tray.setAttribute("stroke", "#FFFFFF");
+  tray.setAttribute("stroke-width", "7.5");
+  tray.setAttribute("stroke-linecap", "round");
+  tray.setAttribute("stroke-linejoin", "round");
+  svg.appendChild(tray);
+
+  const arrow = document.createElementNS(ns, "path");
+  arrow.setAttribute("d", "M54 25V63M54 63L41.5 50.5M54 63L66.5 50.5");
+  arrow.setAttribute("stroke", "#4EDEA3");
+  arrow.setAttribute("stroke-width", "8");
+  arrow.setAttribute("stroke-linecap", "round");
+  arrow.setAttribute("stroke-linejoin", "round");
+  svg.appendChild(arrow);
 
   return svg;
 }
@@ -2554,7 +2567,7 @@ function createNonIntrusiveVideoBar(initialVideo) {
       surfaceShell.style.zIndex = "1";
       qualityBadge.style.color = "#cbd5e1";
     } else {
-      // Mode A: Download Bar (frosted-glass pill overlaid at video-icon percentage coordinates)
+      // Mode A: Download Bar (attached flush above video frame; rounded pill fallback inside when fullscreen/scrolled)
       wrapper.style.opacity = "1";
       wrapper.style.flexDirection = "row";
       wrapper.style.alignItems = "center";
@@ -2580,23 +2593,29 @@ function createNonIntrusiveVideoBar(initialVideo) {
       surfaceShell.style.justifyContent = "flex-start";
       surfaceShell.style.padding = "4px 9px";
       surfaceShell.style.gap = "5px";
-      surfaceShell.style.borderRadius = "9px";
+      surfaceShell.style.borderRadius = inward ? "9px" : "9px 9px 0 0";
       surfaceShell.style.backdropFilter = "blur(10px)";
       surfaceShell.style.webkitBackdropFilter = "blur(10px)";
 
       if (isDark) {
         surfaceShell.style.background =
-          "linear-gradient(0deg, rgba(99, 102, 241, 0.16), rgba(99, 102, 241, 0.16)), rgba(15, 23, 42, 0.78)";
+          "linear-gradient(0deg, rgba(37, 99, 235, 0.16), rgba(37, 99, 235, 0.16)), rgba(15, 23, 42, 0.88)";
         surfaceShell.style.color = "#ffffff";
-        surfaceShell.style.border = "1px solid rgba(129, 140, 248, 0.32)";
-        surfaceShell.style.boxShadow = "0 4px 14px rgba(15, 23, 42, 0.38)";
+        surfaceShell.style.border = "1px solid rgba(59, 130, 246, 0.36)";
+        if (!inward) surfaceShell.style.borderBottom = "none";
+        surfaceShell.style.boxShadow = inward
+          ? "0 4px 14px rgba(15, 23, 42, 0.38)"
+          : "0 -2px 10px rgba(15, 23, 42, 0.24)";
         qualityBadge.style.color = "#cbd5e1";
       } else {
         surfaceShell.style.background =
-          "linear-gradient(0deg, rgba(99, 102, 241, 0.10), rgba(99, 102, 241, 0.10)), rgba(255, 255, 255, 0.86)";
+          "linear-gradient(0deg, rgba(37, 99, 235, 0.08), rgba(37, 99, 235, 0.08)), rgba(255, 255, 255, 0.94)";
         surfaceShell.style.color = "#0f172a";
-        surfaceShell.style.border = "1px solid rgba(99, 102, 241, 0.28)";
-        surfaceShell.style.boxShadow = "0 4px 12px rgba(15, 23, 42, 0.14)";
+        surfaceShell.style.border = "1px solid rgba(37, 99, 235, 0.28)";
+        if (!inward) surfaceShell.style.borderBottom = "none";
+        surfaceShell.style.boxShadow = inward
+          ? "0 4px 12px rgba(15, 23, 42, 0.14)"
+          : "0 -2px 8px rgba(15, 23, 42, 0.08)";
         qualityBadge.style.color = "#475569";
       }
 

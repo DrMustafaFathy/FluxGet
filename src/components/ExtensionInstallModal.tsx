@@ -158,7 +158,7 @@ export const ExtensionInstallModal: React.FC<ExtensionInstallModalProps> = ({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
         >
           <motion.div
             initial={{ opacity: 0, scale: 0.96, y: 10 }}

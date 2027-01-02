@@ -12,9 +12,13 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@fontsource/geist": "^6.0.2",
+    "@fontsource/geist-mono": "^6.0.2",
     "@fontsource/ibm-plex-sans-arabic": "^5.3.1",
     "@fontsource/jetbrains-mono": "^5.3.1",
+    "@fontsource/outfit": "^6.0.1",
     "@fontsource/plus-jakarta-sans": "^5.3.1",
+    "@fontsource/readex-pro": "^6.0.2",
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@tauri-apps/api": "^2.13.0",

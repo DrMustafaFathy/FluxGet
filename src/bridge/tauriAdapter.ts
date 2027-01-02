@@ -276,10 +276,14 @@ export async function initDesktopBridge(): Promise<void> {
       invoke<boolean>("clipboard_write_text", { text }),
 
     startTorrentDownload: (params) =>
-      invoke<{ ok: boolean; engine: "aria2c" | "fallback"; error?: string }>(
-        "torrent_start",
-        { params }
-      ),
+      invoke<{
+        ok: boolean;
+        engine: "aria2c" | "librqbit" | "fallback";
+        error?: string;
+        boundInterface?: { ip: string; name: string; type: string } | null;
+        boundInterfaces?: Array<{ ip: string; name: string; type: string }>;
+        multiWanSingleAdapter?: boolean;
+      }>("torrent_start", { params }),
 
     stopTorrentDownload: (taskId: string) =>
       invoke<boolean>("torrent_stop", { taskId }),

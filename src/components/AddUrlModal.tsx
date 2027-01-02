@@ -961,44 +961,39 @@ export const AddUrlModal: React.FC<AddUrlModalProps> = ({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[1.5px] p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
         >
           <motion.div
             role="dialog"
             aria-modal="true"
             aria-label={t.addUrl}
-            initial={{ opacity: 0, scale: 0.96, y: 8 }}
+            initial={{ opacity: 0, scale: 0.97, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            exit={{ opacity: 0, scale: 0.97, y: 8 }}
+            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl rounded-2xl fl-glass-modal text-[var(--fl-text)] overflow-hidden max-h-[92vh] flex flex-col"
+            className="w-full max-w-xl rounded-2xl border border-[var(--cp-outline-variant)] bg-[var(--cp-surface)] text-[var(--cp-on-surface)] shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
           >
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--fl-stroke)] fl-recessed">
-              <div className="flex items-center gap-2.5">
-                <div className="w-7 h-7 rounded-lg bg-[var(--fl-accent-soft)] border border-[var(--fl-accent)]/25 flex items-center justify-center">
-                  <Download className="w-3.5 h-3.5 text-[var(--fl-accent)]" />
-                </div>
-                <h2 className="text-sm font-semibold">{t.addUrl}</h2>
-              </div>
+            <div className="flex items-center justify-between px-6 pt-5 pb-3">
+              <h2 className="font-display text-[19px] font-semibold">{t.addUrl}</h2>
               <button
                 type="button"
                 onClick={onClose}
                 aria-label={t.close}
-                className="fl-focus w-8 h-8 inline-flex items-center justify-center rounded-lg text-[var(--fl-sub)] hover:text-[var(--fl-text)] hover:bg-[var(--fl-card-hover)] cursor-pointer transition-all duration-150 ease-out active:scale-[0.97]"
+                className="fl-focus cp-tonal-btn w-8 h-8 inline-flex items-center justify-center rounded-xl cursor-pointer transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             {/* Mode Switcher: Single / Batch / Torrent */}
-            <div className="px-5 pt-4">
-              <div className="inline-flex p-1 rounded-xl fl-recessed border border-[var(--fl-stroke)]">
+            <div className="px-6 pt-1">
+              <div className="grid grid-cols-3 p-1 rounded-full bg-[var(--cp-surface-lowest)] border border-[var(--cp-outline-variant)]">
                 {(
                   [
                     ["single", Link2, locale === "ar" ? "رابط فردي" : "Single URL"],
-                    ["batch", ListChecks, locale === "ar" ? "دفعة (.txt)" : "Batch (.txt)"],
-                    ["torrent", Magnet, locale === "ar" ? "تورنت / Magnet" : "Torrent"],
+                    ["batch", ListChecks, locale === "ar" ? "قائمة (.txt)" : "Batch (.txt)"],
+                    ["torrent", Magnet, locale === "ar" ? "تورنت" : "Torrent"],
                   ] as const
                 ).map(([key, Icon, label]) => {
                   const active = tabMode === key;
@@ -1007,19 +1002,14 @@ export const AddUrlModal: React.FC<AddUrlModalProps> = ({
                       key={key}
                       type="button"
                       onClick={() => setTabMode(key)}
-                      className={`fl-focus relative inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium rounded-lg transition-all duration-150 ease-out active:scale-[0.97] cursor-pointer ${
-                        active ? "text-[var(--fl-text)] font-semibold" : "text-[var(--fl-sub)] hover:text-[var(--fl-text)]"
+                      className={`fl-focus relative inline-flex items-center justify-center gap-1.5 h-8 px-3 text-[12.5px] font-medium rounded-full transition-colors cursor-pointer ${
+                        active
+                          ? "bg-[var(--cp-primary-container)] text-[var(--cp-on-primary-container)] font-semibold"
+                          : "text-[var(--cp-on-surface-variant)] hover:text-[var(--cp-on-surface)]"
                       }`}
                     >
-                      {active && (
-                        <motion.span
-                          layoutId="addurl-tab-pill"
-                          transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                          className="absolute inset-0 rounded-lg bg-[var(--fl-bg)] border border-[var(--fl-stroke)] shadow-xs"
-                        />
-                      )}
-                      <Icon className={`relative w-3.5 h-3.5 ${active ? "text-[var(--fl-accent)]" : ""}`} />
-                      <span className="relative">{label}</span>
+                      <Icon className="relative w-3.5 h-3.5" />
+                      <span className="relative truncate">{label}</span>
                     </button>
                   );
                 })}
@@ -1125,7 +1115,7 @@ export const AddUrlModal: React.FC<AddUrlModalProps> = ({
                                   prev.map((item, i) => (i === idx ? { ...item, selected: !item.selected } : item))
                                 )
                               }
-                              className="rounded accent-[#6366F1] shrink-0"
+                              className="rounded accent-[#2563EB] shrink-0"
                             />
                             <span className="truncate flex-1" dir="auto">{entry.title}</span>
                           </label>
@@ -1535,7 +1525,7 @@ export const AddUrlModal: React.FC<AddUrlModalProps> = ({
                             type="checkbox"
                             checked={isHls}
                             onChange={(e) => setIsHls(e.target.checked)}
-                            className="rounded accent-[#6366F1]"
+                            className="rounded accent-[#2563EB]"
                           />
                           <span>{locale === "ar" ? "وضع دمج مقاطع HLS (.ts)" : "HLS .ts Segment Merge"}</span>
                         </label>
@@ -1546,7 +1536,7 @@ export const AddUrlModal: React.FC<AddUrlModalProps> = ({
                               type="checkbox"
                               checked={convertToMp4}
                               onChange={(e) => setConvertToMp4(e.target.checked)}
-                              className="rounded accent-[#6366F1]"
+                              className="rounded accent-[#2563EB]"
                             />
                             <span>{locale === "ar" ? "تحويل تلقائي إلى .mp4 عبر FFmpeg" : "Convert .ts → .mp4"}</span>
                           </label>

@@ -99,6 +99,8 @@ pub struct StartTorrentParams {
     pub sequential: Option<bool>,
     pub seed_after_complete: Option<bool>,
     pub upload_limit_kbps: Option<u64>,
+    pub bound_interface_ips: Option<Vec<String>>,
+    pub interface_limits_kbps: Option<HashMap<String, u64>>,
 }
 
 pub(crate) fn clean_hdr(s: &str) -> String {
@@ -4064,22 +4066,44 @@ pub async fn start_torrent_download_cmd(
         }
     }
 
-    let task_cap = params.bandwidth_limit_kbps.unwrap_or(0);
-    let global_cap = state.global_bandwidth_limit_kbps.load(Ordering::Relaxed);
-    let effective_cap = match (task_cap > 0, global_cap > 0) {
-        (true, true) => task_cap.min(global_cap),
-        _ => task_cap.max(global_cap),
-    };
-    if effective_cap > 0 {
-        args.push("--max-download-limit".into());
-        args.push(format!("{}K", effective_cap));
+    let live_ifaces = get_active_network_interfaces();
+    let requested_ips: Vec<String> = params
+        .bound_interface_ips
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut matched_ifaces: Vec<crate::state::NetworkInterfaceInfo> = Vec::new();
+    let mut chosen_iface: Option<crate::state::NetworkInterfaceInfo> = None;
+    if !requested_ips.is_empty() {
+        let mut matches: Vec<crate::state::NetworkInterfaceInfo> = live_ifaces
+            .iter()
+            .filter(|info| requested_ips.iter().any(|ip| ip == &info.address))
+            .cloned()
+            .collect();
+        matches.sort_by_key(|info| {
+            let fam_ord = if info.family == "IPv4" { 0 } else { 1 };
+            let type_ord = match info.iface_type.as_str() {
+                "ethernet" => 0,
+                "wifi" => 1,
+                "usb" => 2,
+                _ => 3,
+            };
+            (fam_ord, type_ord)
+        });
+        chosen_iface = matches.first().cloned();
+        matched_ifaces = matches;
     }
-    if let Ok(cfg) = state.proxy_config.lock() {
-        if let Some(proxy_url) = get_proxy_url(&cfg) {
-            args.push("--all-proxy".into());
-            args.push(proxy_url);
-        }
-    }
+
+    let external_proxy_url = state
+        .proxy_config
+        .lock()
+        .ok()
+        .and_then(|cfg| get_proxy_url(&cfg));
+
     if !input_from_local_file {
         let trimmed_input = input_arg.trim().to_string();
         if trimmed_input.is_empty() || trimmed_input.starts_with('-') {
@@ -4122,6 +4146,76 @@ pub async fn start_torrent_download_cmd(
             }
         }
         input_arg = trimmed_input;
+    }
+
+    let task_cap = params.bandwidth_limit_kbps.unwrap_or(0);
+    let global_cap = state.global_bandwidth_limit_kbps.load(Ordering::Relaxed);
+    let combined_cap = match (task_cap > 0, global_cap > 0) {
+        (true, true) => task_cap.min(global_cap),
+        (true, false) => task_cap,
+        (false, true) => global_cap,
+        (false, false) => 0,
+    };
+
+    // Real Plexo-style Multi-WAN BitTorrent bonding:
+    // Use native librqbit routed through our loopback SOCKS5 multi-NIC binder when 2+ live adapters
+    // are selected and no external user proxy overrides routing.
+    if matched_ifaces.len() >= 2 && external_proxy_url.is_none() {
+        let bond_res = crate::bt_engine::start_bonded_torrent(
+            app.clone(),
+            state.clone(),
+            crate::bt_engine::BondedTorrentRequest {
+                task_id: params.task_id.clone(),
+                source_uri: input_arg.clone(),
+                torrent_bytes: torrent_bytes_opt.clone(),
+                resolved_dir: resolved_dir.clone(),
+                selected_file_indexes_1based: params.selected_file_indexes.clone(),
+                download_limit_kbps: combined_cap,
+                upload_limit_kbps: params.upload_limit_kbps.unwrap_or(0),
+                interfaces: matched_ifaces.clone(),
+                interface_limits_kbps: params.interface_limits_kbps.clone().unwrap_or_default(),
+            },
+        )
+        .await;
+        if bond_res.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+            return bond_res;
+        }
+    }
+
+    if let Some(ref iface) = chosen_iface {
+        if let Ok(parsed_ip) = iface.address.parse::<IpAddr>() {
+            args.push(format!("--interface={}", parsed_ip));
+            if parsed_ip.is_ipv4() {
+                args.push("--disable-ipv6=true".into());
+            }
+        }
+    }
+
+    let iface_cap = chosen_iface
+        .as_ref()
+        .and_then(|info| {
+            params
+                .interface_limits_kbps
+                .as_ref()
+                .and_then(|m| m.get(&info.address))
+                .copied()
+        })
+        .unwrap_or(0);
+    let mut effective_cap = combined_cap;
+    if iface_cap > 0 {
+        effective_cap = if effective_cap == 0 {
+            iface_cap
+        } else {
+            effective_cap.min(iface_cap)
+        };
+    }
+    if effective_cap > 0 {
+        args.push("--max-download-limit".into());
+        args.push(format!("{}K", effective_cap));
+    }
+    if let Some(proxy_url) = external_proxy_url {
+        args.push("--all-proxy".into());
+        args.push(proxy_url);
     }
     args.push("--".into());
     args.push(input_arg);
@@ -4172,6 +4266,15 @@ pub async fn start_torrent_download_cmd(
     let torrent_bytes_c = torrent_bytes_opt.clone();
     let info_hash_c = info_hash_hex.clone();
     let source_uri_c = params.source_uri.clone();
+    let chosen_iface_c = chosen_iface.clone();
+    let bound_iface_json = chosen_iface.as_ref().map(|info| {
+        json!({
+            "ip": info.address,
+            "name": info.name,
+            "type": info.iface_type,
+        })
+    });
+    let multi_wan_single_adapter = requested_ips.len() > 1;
 
     tokio::spawn(async move {
         let out_task = tokio::spawn({
@@ -4180,8 +4283,9 @@ pub async fn start_torrent_download_cmd(
             let dt_o = dir_torrent_file.clone();
             let cm_o = cached_meta_file.clone();
             let rf_o = retained_torrent_file.clone();
+            let chosen_iface_o = chosen_iface_c.clone();
             async move {
-                let Some(out) = stdout else { return };
+                let Some(out) = stdout else { return 0u64 };
                 let mut lines = BufReader::new(out).lines();
                 let re_dl = Regex::new(
                     r"(?i)([\d.]+)(B|KiB|MiB|GiB)/([\d.]+)(B|KiB|MiB|GiB)",
@@ -4267,23 +4371,35 @@ pub async fn start_torrent_download_cmd(
                             0.0
                         };
 
-                        let _ = app_o.emit(
-                            "torrent:progress",
-                            json!({
-                                "taskId": tid_o,
-                                "downloadedBytes": last_dl_bytes,
-                                "totalBytes": last_tot_bytes,
+                        let iface_stats_opt = chosen_iface_o.as_ref().map(|info| {
+                            vec![json!({
+                                "ip": info.address,
+                                "name": info.name,
+                                "type": info.iface_type,
                                 "speedBps": speed_bps,
-                                "etaSeconds": eta_seconds,
-                                "peersCount": peers,
-                                "seedsCount": seeds,
-                                "uploadSpeedBps": upload_speed_bps,
-                                "uploadedBytes": uploaded_bytes,
-                                "shareRatio": share_ratio,
-                            }),
-                        );
+                                "downloadedBytes": last_dl_bytes,
+                                "sharePct": 100.0,
+                            })]
+                        });
+                        let mut payload = json!({
+                            "taskId": tid_o,
+                            "downloadedBytes": last_dl_bytes,
+                            "totalBytes": last_tot_bytes,
+                            "speedBps": speed_bps,
+                            "etaSeconds": eta_seconds,
+                            "peersCount": peers,
+                            "seedsCount": seeds,
+                            "uploadSpeedBps": upload_speed_bps,
+                            "uploadedBytes": uploaded_bytes,
+                            "shareRatio": share_ratio,
+                        });
+                        if let (Some(obj), Some(stats)) = (payload.as_object_mut(), iface_stats_opt) {
+                            obj.insert("interfaceStats".to_string(), json!(stats));
+                        }
+                        let _ = app_o.emit("torrent:progress", payload);
                     }
                 }
+                last_dl_bytes
             }
         });
 
@@ -4297,7 +4413,7 @@ pub async fn start_torrent_download_cmd(
                 None
             }
         };
-        let _ = out_task.await;
+        let final_dl_bytes = out_task.await.unwrap_or(0);
         copy_torrent_meta_if_ready(
             dir_torrent_file_c.as_ref(),
             cached_meta_file_c.as_ref(),
@@ -4325,18 +4441,34 @@ pub async fn start_torrent_download_cmd(
                     &pre_existing_torrents,
                 );
             }
-            let _ = app_c.emit(
-                "torrent:progress",
-                json!({
-                    "taskId": tid,
-                    "done": code == 0,
-                    "error": if code == 0 { Value::Null } else { json!(format!("aria2c exited with code {}", code)) },
-                }),
-            );
+            let mut end_payload = json!({
+                "taskId": tid,
+                "done": code == 0,
+                "error": if code == 0 { Value::Null } else { json!(format!("aria2c exited with code {}", code)) },
+            });
+            if let (Some(obj), Some(info)) = (end_payload.as_object_mut(), chosen_iface_c.as_ref()) {
+                obj.insert(
+                    "interfaceStats".to_string(),
+                    json!([{
+                        "ip": info.address,
+                        "name": info.name,
+                        "type": info.iface_type,
+                        "speedBps": 0,
+                        "downloadedBytes": final_dl_bytes,
+                        "sharePct": 100.0,
+                    }]),
+                );
+            }
+            let _ = app_c.emit("torrent:progress", end_payload);
         }
     });
 
-    json!({ "ok": true, "engine": "aria2c" })
+    json!({
+        "ok": true,
+        "engine": "aria2c",
+        "boundInterface": bound_iface_json,
+        "multiWanSingleAdapter": multi_wan_single_adapter,
+    })
 }
 
 pub fn stop_torrent_download_cmd(state: &Arc<AppState>, task_id: &str) -> bool {

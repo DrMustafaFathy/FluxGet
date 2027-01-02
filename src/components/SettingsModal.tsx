@@ -94,8 +94,8 @@ const SettingsSwitch: React.FC<SettingsSwitchProps> = ({
     onClick={() => onChange(!checked)}
     className={`fl-focus relative inline-flex h-[22px] w-[40px] shrink-0 items-center rounded-full p-[3px] transition-colors duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
       checked
-        ? "bg-[#6366f1] dark:bg-[#6366F1]"
-        : "bg-[#cbd5e1] dark:bg-[#27272A]"
+        ? "bg-[var(--cp-primary-container)]"
+        : "bg-[var(--cp-surface-highest)]"
     }`}
   >
     <motion.span
@@ -116,32 +116,26 @@ interface SectionCardProps {
 }
 
 const SectionCard: React.FC<SectionCardProps> = ({
-  icon,
   title,
   description,
   action,
   children,
 }) => (
-  <section className="rounded-xl border border-[#e2e8f0] dark:border-[#27272A] bg-[#ffffff] dark:bg-[#18181B] overflow-hidden min-w-0">
-    <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 border-b border-[#e2e8f0]/80 dark:border-[#27272A] bg-[#f8fafc]/70 dark:bg-[#1F1F23] min-w-0">
-      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-        <span className="w-7 h-7 rounded-lg bg-[#eef2ff] dark:bg-[#6366F1]/14 text-[#6366f1] dark:text-[#6366F1] flex items-center justify-center shrink-0">
-          {icon}
-        </span>
-        <div className="min-w-0">
-          <h3 className="text-xs font-semibold text-[#0f172a] dark:text-[#F4F4F5] truncate">
-            {title}
-          </h3>
-          {description && (
-            <p className="text-[11px] text-[#64748b] dark:text-[#A1A1AA] truncate">
-              {description}
-            </p>
-          )}
-        </div>
+  <section className="rounded-2xl border border-[var(--cp-outline-variant)] bg-[var(--cp-surface-low)] overflow-hidden min-w-0">
+    <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3.5 border-b border-[var(--cp-outline-variant)]/60 min-w-0">
+      <div className="min-w-0 flex-1">
+        <h3 className="text-[13.5px] font-semibold text-[var(--cp-on-surface)] truncate">
+          {title}
+        </h3>
+        {description && (
+          <p className="text-[12px] text-[var(--cp-on-surface-variant)] truncate mt-0.5">
+            {description}
+          </p>
+        )}
       </div>
       {action && <div className="shrink-0">{action}</div>}
     </div>
-    <div className="divide-y divide-[#e2e8f0]/75 dark:divide-[#27272A] min-w-0">
+    <div className="divide-y divide-[var(--cp-outline-variant)]/50 min-w-0">
       {children}
     </div>
   </section>
@@ -282,13 +276,13 @@ function SettingsSelect<T extends string>({
         aria-label={ariaLabel}
         onClick={() => setOpen((v) => !v)}
         onKeyDown={handleTriggerKeyDown}
-        className={`fl-focus w-full min-w-0 px-3 py-2 text-xs rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] hover:bg-[#f1f5f9] dark:hover:bg-[#1F1F23] text-[#0f172a] dark:text-[#F4F4F5] flex items-center justify-between gap-2 text-start cursor-pointer transition-colors outline-none ${
+        className={`fl-focus w-full min-w-0 px-3 py-2 text-xs rounded-lg border border-[#e2e8f0] dark:border-[#46464E] bg-[#f8fafc] dark:bg-[#0D0E15] hover:bg-[#f1f5f9] dark:hover:bg-[#292931] text-[#0f172a] dark:text-[#E3E1EC] flex items-center justify-between gap-2 text-start cursor-pointer transition-colors outline-none ${
           open ? "[outline:2px_solid_var(--fl-accent)] outline-offset-[2px]" : ""
         }`}
       >
         <span className="truncate">{selectedOption?.label ?? ""}</span>
         <ChevronDown
-          className={`w-3.5 h-3.5 text-[#64748b] dark:text-[#A1A1AA] shrink-0 transition-transform duration-150 ${
+          className={`w-3.5 h-3.5 text-[#64748b] dark:text-[#C6C5CF] shrink-0 transition-transform duration-150 ${
             open ? "rotate-180" : ""
           }`}
         />
@@ -318,7 +312,7 @@ function SettingsSelect<T extends string>({
                   maxWidth: "calc(100vw - 16px)",
                   zIndex: 80,
                 }}
-                className={`rounded-xl border border-[#e2e8f0] dark:border-[#27272A] bg-[#ffffff] dark:bg-[#18181B] shadow-xl ${compactMenu ? "py-0" : "py-1"} text-xs overflow-hidden`}
+                className={`rounded-xl border border-[#e2e8f0] dark:border-[#46464E] bg-[#ffffff] dark:bg-[#1A1B23] shadow-xl ${compactMenu ? "py-0" : "py-1"} text-xs overflow-hidden`}
               >
                 {options.map((opt) => {
                   const active = opt.value === value;
@@ -335,8 +329,8 @@ function SettingsSelect<T extends string>({
                       }}
                       className={`w-full px-3 py-2 flex items-center justify-between gap-2.5 text-start cursor-pointer transition-colors ${
                         active
-                          ? "bg-[#eef2ff] dark:bg-[#6366F1]/16 text-[#4f46e5] dark:text-[#A5B4FC] font-semibold"
-                          : "text-[#0f172a] dark:text-[#F4F4F5] hover:bg-[#f1f5f9] dark:hover:bg-[#27272A]/70"
+                          ? "bg-[#DCE9FF] dark:bg-[#2563EB]/16 text-[#004AC6] dark:text-[#B4C5FF] font-semibold"
+                          : "text-[#0f172a] dark:text-[#E3E1EC] hover:bg-[#f1f5f9] dark:hover:bg-[#46464E]/70"
                       }`}
                     >
                       <span className="truncate">{opt.label}</span>
@@ -363,15 +357,15 @@ const ToggleRow: React.FC<ToggleRowProps> = ({
   <div className="flex items-center justify-between gap-4 px-4 py-3 min-w-0">
     <div className="flex items-start gap-2.5 min-w-0 flex-1">
       {icon && (
-        <span className="mt-0.5 text-[#64748b] dark:text-[#A1A1AA] shrink-0">
+        <span className="mt-0.5 text-[#64748b] dark:text-[#C6C5CF] shrink-0">
           {icon}
         </span>
       )}
       <div className="min-w-0">
-        <div className="text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5] leading-snug">
+        <div className="text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC] leading-snug">
           {title}
         </div>
-        <div className="text-[11px] text-[#64748b] dark:text-[#A1A1AA] leading-snug mt-0.5">
+        <div className="text-[11px] text-[#64748b] dark:text-[#C6C5CF] leading-snug mt-0.5">
           {description}
         </div>
       </div>
@@ -712,7 +706,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     {
       name: "Google Chrome / Chromium (Brave, Opera, Vivaldi)",
       href: "https://chromewebstore.google.com/",
-      icon: <Chrome className="w-4 h-4 text-[#6366f1] dark:text-[#6366F1] shrink-0" />,
+      icon: <Chrome className="w-4 h-4 text-[#2563EB] dark:text-[#2563EB] shrink-0" />,
     },
     {
       name: "Mozilla Firefox",
@@ -799,7 +793,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const inputClass =
-    "fl-focus w-full min-w-0 px-3 py-2 text-xs rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] text-[#0f172a] dark:text-[#F4F4F5] outline-none transition-colors";
+    "fl-focus cp-input w-full min-w-0 px-3 py-2 text-xs rounded-xl outline-none transition-colors";
+
+  const tabIcons: Record<SettingsTab, React.ReactNode> = {
+    general: <SlidersHorizontal size={15} />,
+    proxy: <Globe size={15} />,
+    language: <Languages size={15} />,
+    websocket: <Wifi size={15} />,
+    exclusions: <ShieldBan size={15} />,
+  };
 
   return (
     <AnimatePresence>
@@ -808,39 +810,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+          transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
           onClick={handleCancel}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[1.5px] p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
         >
           <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: 8 }}
+            initial={{ opacity: 0, scale: 0.97, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            exit={{ opacity: 0, scale: 0.97, y: 8 }}
+            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className="w-[760px] max-w-[92vw] h-[560px] max-h-[86vh] rounded-2xl border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] text-[#0f172a] dark:text-[#F4F4F5] shadow-2xl overflow-hidden flex flex-col min-w-0"
+            className="w-[880px] max-w-[94vw] h-[600px] max-h-[88vh] rounded-2xl border border-[var(--cp-outline-variant)] bg-[var(--cp-surface)] text-[var(--cp-on-surface)] shadow-2xl overflow-hidden flex flex-col min-w-0"
           >
             {/* Header */}
-            <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-[#e2e8f0] dark:border-[#27272A] bg-[#ffffff] dark:bg-[#18181B]">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-7 h-7 rounded-lg bg-[#eef2ff] dark:bg-[#6366F1]/14 text-[#6366f1] dark:text-[#6366F1] flex items-center justify-center shrink-0">
-                  <Settings2 className="w-4 h-4" />
-                </span>
-                <h2 className="text-sm font-semibold truncate">{t.options}</h2>
+            <div className="shrink-0 flex items-center justify-between px-6 pt-5 pb-3.5">
+              <div className="min-w-0">
+                <h2 className="font-display text-[19px] font-semibold truncate">{t.options}</h2>
+                <p className="text-[12.5px] text-[var(--cp-on-surface-variant)] mt-0.5 truncate">
+                  {isAr
+                    ? "حدود النقل، وكيل الشبكة، ومجلدات الحفظ الافتراضية"
+                    : "Transfer limits, network proxy, and storage defaults"}
+                </p>
               </div>
               <button
                 type="button"
                 onClick={handleCancel}
                 aria-label={isAr ? "إغلاق الإعدادات" : "Close settings"}
-                className="fl-focus p-1.5 rounded-lg text-[#64748b] dark:text-[#A1A1AA] hover:text-[#0f172a] dark:hover:text-[#F4F4F5] hover:bg-[#f1f5f9] dark:hover:bg-[#1F1F23] cursor-pointer transition-all duration-150 ease-out active:scale-[0.97]"
+                className="fl-focus cp-tonal-btn w-8 h-8 rounded-xl grid place-items-center cursor-pointer transition-colors shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Segmented Tab Switcher */}
-            <div className="shrink-0 px-5 pt-3.5 pb-2 bg-[#f8fafc] dark:bg-[#111113] min-w-0">
-              <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#ffffff] dark:bg-[#18181B] border border-[#e2e8f0] dark:border-[#27272A] min-w-0">
+            {/* Two-Column Body: Vertical Sidebar + Content */}
+            <div className="flex-1 min-h-0 flex flex-col md:flex-row gap-5 px-6 pb-4 overflow-hidden">
+              <nav className="shrink-0 md:w-[210px] flex md:flex-col gap-1 overflow-x-auto md:overflow-y-auto no-scrollbar pb-1 md:pb-0">
                 {tabItems.map(({ key, label }) => {
                   const active = tab === key;
                   return (
@@ -848,37 +852,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       key={key}
                       type="button"
                       onClick={() => setTab(key)}
-                      className={`fl-focus relative px-3 py-1.5 text-xs font-medium rounded-lg transition-colors duration-150 cursor-pointer whitespace-nowrap ${
+                      className={`fl-focus flex items-center gap-2.5 px-3.5 py-2.5 text-[13px] font-medium rounded-xl transition-colors cursor-pointer whitespace-nowrap text-start shrink-0 ${
                         active
-                          ? "text-[#0f172a] dark:text-[#F4F4F5] font-semibold"
-                          : "text-[#64748b] dark:text-[#A1A1AA] hover:text-[#0f172a] dark:hover:text-[#F4F4F5]"
+                          ? "bg-[var(--cp-primary-container)] text-[var(--cp-on-primary-container)] font-semibold"
+                          : "text-[var(--cp-on-surface-variant)] hover:text-[var(--cp-on-surface)] hover:bg-[var(--cp-surface-high)]"
                       }`}
                     >
-                      {active && (
-                        <motion.span
-                          layoutId="settings-tab-pill"
-                          transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                          className="absolute inset-0 rounded-lg bg-[#eef2ff] dark:bg-[#6366F1]/14 border border-[#6366f1]/25 dark:border-[#6366F1]/40"
-                        />
-                      )}
-                      <span className="relative">{label}</span>
+                      {tabIcons[key]}
+                      <span className="truncate">{label}</span>
                     </button>
                   );
                 })}
-              </div>
-            </div>
+              </nav>
 
-            {/* Scrollable Body */}
-            <div className="flex-1 min-h-0 px-5 py-3 overflow-y-auto overflow-x-hidden min-w-0">
-              <AnimatePresence mode="wait" initial={false}>
-                <motion.div
-                  key={tab}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                  className="space-y-3.5 min-w-0 pb-2"
-                >
+              <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden min-w-0 pe-1">
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.div
+                    key={tab}
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                    className="space-y-4 min-w-0 pb-2"
+                  >
                   {tab === "general" ? (
                     <>
                       {/* Engine & Speed */}
@@ -897,7 +893,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       >
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 min-w-0">
                           <div className="min-w-0">
-                            <label className="block text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5] mb-2 leading-snug">
+                            <label className="block text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC] mb-2 leading-snug">
                               {t.maxConnections}
                             </label>
                             <input
@@ -937,7 +933,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </div>
 
                           <div className="min-w-0">
-                            <label className="block text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5] mb-2 leading-snug">
+                            <label className="block text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC] mb-2 leading-snug">
                               {t.limitBandwidth} ({t.unlimitedHint})
                             </label>
                             <input
@@ -959,7 +955,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 mb-2 min-w-0">
-                              <label className="text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5] leading-snug">
+                              <label className="text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC] leading-snug">
                                 {isAr
                                   ? "التنزيلات المتزامنة (الطابور)"
                                   : "Max Concurrent Downloads"}
@@ -1014,7 +1010,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 mb-2 min-w-0">
-                              <label className="text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5] leading-snug">
+                              <label className="text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC] leading-snug">
                                 {isAr
                                   ? "إجراء ما بعد الانتهاء"
                                   : "Post-Download Action"}
@@ -1078,7 +1074,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       >
                         <div className="p-4 space-y-3.5 min-w-0">
                           <div className="min-w-0">
-                            <label className="block text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5] mb-2">
+                            <label className="block text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC] mb-2">
                               {t.downloadDir}
                             </label>
                             <div className="flex flex-wrap sm:flex-nowrap gap-2 min-w-0">
@@ -1106,9 +1102,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                       }));
                                     }
                                   }}
-                                  className="fl-focus inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] cursor-pointer transition shrink-0"
+                                  className="fl-focus inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#e2e8f0] dark:border-[#46464E] bg-[#f8fafc] dark:bg-[#0D0E15] hover:bg-[#eef2f6] dark:hover:bg-[#292931] cursor-pointer transition shrink-0"
                                 >
-                                  <FolderOpen className="w-3.5 h-3.5 text-[#6366f1] dark:text-[#6366F1]" />
+                                  <FolderOpen className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#2563EB]" />
                                   <span>{isAr ? "تصفح" : "Browse"}</span>
                                 </button>
                               )}
@@ -1116,7 +1112,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </div>
 
                           <div className="min-w-0">
-                            <label className="block text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5] mb-2">
+                            <label className="block text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC] mb-2">
                               {t.tempDir}
                             </label>
                             <div className="flex flex-wrap sm:flex-nowrap gap-2 min-w-0">
@@ -1144,9 +1140,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                       }));
                                     }
                                   }}
-                                  className="fl-focus inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] cursor-pointer transition shrink-0"
+                                  className="fl-focus inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-[#e2e8f0] dark:border-[#46464E] bg-[#f8fafc] dark:bg-[#0D0E15] hover:bg-[#eef2f6] dark:hover:bg-[#292931] cursor-pointer transition shrink-0"
                                 >
-                                  <FolderOpen className="w-3.5 h-3.5 text-[#6366f1] dark:text-[#6366F1]" />
+                                  <FolderOpen className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#2563EB]" />
                                   <span>{isAr ? "تصفح" : "Browse"}</span>
                                 </button>
                               )}
@@ -1337,12 +1333,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       >
                         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 min-w-0">
                           <div className="min-w-0">
-                            <div className="text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5]">
+                            <div className="text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC]">
                               {isAr
                                 ? "النسخ الاحتياطي وقاعدة البيانات"
                                 : "Backup & Local Database"}
                             </div>
-                            <div className="text-[11px] text-[#64748b] dark:text-[#A1A1AA] mt-0.5">
+                            <div className="text-[11px] text-[#64748b] dark:text-[#C6C5CF] mt-0.5">
                               {isAr
                                 ? "حفظ نسخة JSON من المهام والإعدادات أو إعادة ضبطها."
                                 : "Export tasks and preferences to JSON or reset local records."}
@@ -1352,9 +1348,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <button
                               type="button"
                               onClick={onExportBackup}
-                              className="fl-focus inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] text-[#0f172a] dark:text-[#F4F4F5] cursor-pointer transition"
+                              className="fl-focus inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#e2e8f0] dark:border-[#46464E] bg-[#f8fafc] dark:bg-[#0D0E15] hover:bg-[#eef2f6] dark:hover:bg-[#292931] text-[#0f172a] dark:text-[#E3E1EC] cursor-pointer transition"
                             >
-                              <Download className="w-3.5 h-3.5 text-[#6366f1] dark:text-[#6366F1]" />
+                              <Download className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#2563EB]" />
                               <span>
                                 {isAr
                                   ? "تصدير نسخة احتياطية"
@@ -1396,7 +1392,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         {onCheckUpdates && (
                           <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 px-4 py-3 min-w-0">
                             <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5]">
+                              <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC]">
                                 <span className="truncate">
                                   {isAr
                                     ? "إصدار البرنامج والتحديثات"
@@ -1411,7 +1407,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 )}
                               </div>
                               <div
-                                className="text-[11px] font-mono-tabular text-[#64748b] dark:text-[#A1A1AA] mt-0.5"
+                                className="text-[11px] font-mono-tabular text-[#64748b] dark:text-[#C6C5CF] mt-0.5"
                                 dir="ltr"
                               >
                                 FluxGet v{APP_VERSION}
@@ -1423,7 +1419,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 handleCancel();
                                 onCheckUpdates();
                               }}
-                              className="fl-focus shrink-0 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] text-[#0f172a] dark:text-[#F4F4F5] cursor-pointer transition"
+                              className="fl-focus shrink-0 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#e2e8f0] dark:border-[#46464E] bg-[#f8fafc] dark:bg-[#0D0E15] hover:bg-[#eef2f6] dark:hover:bg-[#292931] text-[#0f172a] dark:text-[#E3E1EC] cursor-pointer transition"
                             >
                               {isAr
                                 ? "التحقق من التحديثات"
@@ -1488,7 +1484,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <div className="p-4 space-y-3.5 min-w-0">
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 min-w-0">
                             <div className="min-w-0">
-                              <label className="block text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5] mb-2">
+                              <label className="block text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC] mb-2">
                                 {isAr ? "النوع" : "Proxy Type"}
                               </label>
                               <SettingsSelect<ProxyType>
@@ -1513,7 +1509,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </div>
 
                             <div className="min-w-0">
-                              <label className="block text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5] mb-2">
+                              <label className="block text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC] mb-2">
                                 {isAr ? "المضيف" : "Host"}
                               </label>
                               <input
@@ -1531,7 +1527,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </div>
 
                             <div className="min-w-0">
-                              <label className="block text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5] mb-2">
+                              <label className="block text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC] mb-2">
                                 {isAr ? "المنفذ" : "Port"}
                               </label>
                               <input
@@ -1552,7 +1548,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           {(draft.systemProxyPac ||
                             draft.proxyType === "PAC") && (
                             <div className="min-w-0">
-                              <label className="block text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5] mb-2">
+                              <label className="block text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC] mb-2">
                                 {isAr ? "رابط ملف PAC" : "PAC Script URL"}
                               </label>
                               <input
@@ -1595,7 +1591,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <div className="p-4 space-y-3.5 min-w-0">
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 min-w-0">
                             <div className="min-w-0">
-                              <label className="block text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5] mb-2">
+                              <label className="block text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC] mb-2">
                                 {isAr ? "الطريقة" : "Method"}
                               </label>
                               <SettingsSelect<AuthMethod>
@@ -1614,7 +1610,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </div>
 
                             <div className="min-w-0">
-                              <label className="block text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5] mb-2">
+                              <label className="block text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC] mb-2">
                                 {isAr ? "اسم المستخدم" : "Username"}
                               </label>
                               <input
@@ -1633,7 +1629,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </div>
 
                             <div className="min-w-0">
-                              <label className="block text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5] mb-2">
+                              <label className="block text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC] mb-2">
                                 {isAr ? "كلمة المرور" : "Password"}
                               </label>
                               <input
@@ -1704,23 +1700,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               }
                               className={`fl-focus flex items-center justify-between gap-3 p-3.5 rounded-xl border text-start transition-colors cursor-pointer min-w-0 ${
                                 active
-                                  ? "border-[#6366f1] dark:border-[#6366F1] bg-[#eef2ff] dark:bg-[#6366F1]/14 text-[#0f172a] dark:text-[#F4F4F5]"
-                                  : "border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] text-[#0f172a] dark:text-[#F4F4F5]"
+                                  ? "border-[#2563EB] dark:border-[#2563EB] bg-[#DCE9FF] dark:bg-[#2563EB]/14 text-[#0f172a] dark:text-[#E3E1EC]"
+                                  : "border-[#e2e8f0] dark:border-[#46464E] bg-[#f8fafc] dark:bg-[#0D0E15] hover:bg-[#eef2f6] dark:hover:bg-[#292931] text-[#0f172a] dark:text-[#E3E1EC]"
                               }`}
                             >
                               <div className="min-w-0">
                                 <div className="text-xs font-semibold truncate">
                                   {opt.name}
                                 </div>
-                                <div className="text-[11px] text-[#64748b] dark:text-[#A1A1AA] truncate mt-0.5">
+                                <div className="text-[11px] text-[#64748b] dark:text-[#C6C5CF] truncate mt-0.5">
                                   {opt.nativeDesc}
                                 </div>
                               </div>
                               <span
                                 className={`w-6 h-6 rounded-full grid place-items-center shrink-0 transition-colors ${
                                   active
-                                    ? "bg-[#6366f1] dark:bg-[#6366F1] text-white"
-                                    : "border border-[#e2e8f0] dark:border-[#27272A] bg-[#ffffff] dark:bg-[#18181B] text-transparent"
+                                    ? "bg-[#2563EB] dark:bg-[#2563EB] text-white"
+                                    : "border border-[#e2e8f0] dark:border-[#46464E] bg-[#ffffff] dark:bg-[#1A1B23] text-transparent"
                                 }`}
                               >
                                 <Check className="w-3.5 h-3.5" />
@@ -1788,12 +1784,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       >
                         {/* One-Click Guided Browser Extension Installer */}
                         {window.fluxRealm?.isElectron && (
-                          <div className="p-4 border-b border-[#e2e8f0]/75 dark:border-[#27272A] space-y-3 min-w-0">
+                          <div className="p-4 border-b border-[#e2e8f0]/75 dark:border-[#46464E] space-y-3 min-w-0">
                             <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                               <div className="flex items-center gap-2 min-w-0">
-                                <Sparkles className="w-4 h-4 text-[#6366f1] shrink-0" />
+                                <Sparkles className="w-4 h-4 text-[#2563EB] shrink-0" />
                                 <div className="min-w-0">
-                                  <div className="text-xs font-semibold text-[#0f172a] dark:text-[#F4F4F5] flex flex-wrap items-center gap-2">
+                                  <div className="text-xs font-semibold text-[#0f172a] dark:text-[#E3E1EC] flex flex-wrap items-center gap-2">
                                     <span>
                                       {isAr
                                         ? "التثبيت السريع لإضافة المتصفح"
@@ -1810,7 +1806,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                       </span>
                                     )}
                                   </div>
-                                  <div className="text-[11px] text-[#64748b] dark:text-[#A1A1AA] mt-0.5">
+                                  <div className="text-[11px] text-[#64748b] dark:text-[#C6C5CF] mt-0.5">
                                     {isAr
                                       ? "ينسخ المسار تلقائياً ويفتح صفحة الإضافات في متصفحك مع نافذة مساعدة صغيرة. وتحديثات FluxGet القادمة تحدّث ملفات الإضافة تلقائياً."
                                       : "Auto-copies extension path, opens your browser extensions page, and floats a tiny guide. App updates keep Chromium extensions updated automatically."}
@@ -1839,12 +1835,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                       window.setTimeout(() => setCopiedExtPath(false), 1800);
                                     }
                                   }}
-                                  className="fl-focus inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] text-[#0f172a] dark:text-[#F4F4F5] cursor-pointer transition-colors disabled:opacity-50"
+                                  className="fl-focus inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-[#e2e8f0] dark:border-[#46464E] bg-[#f8fafc] dark:bg-[#0D0E15] hover:bg-[#eef2f6] dark:hover:bg-[#292931] text-[#0f172a] dark:text-[#E3E1EC] cursor-pointer transition-colors disabled:opacity-50"
                                 >
                                   {copiedExtPath ? (
                                     <Check className="w-3.5 h-3.5 text-emerald-500" />
                                   ) : (
-                                    <Copy className="w-3.5 h-3.5 text-[#6366f1]" />
+                                    <Copy className="w-3.5 h-3.5 text-[#2563EB]" />
                                   )}
                                   <span>
                                     {copiedExtPath
@@ -1861,7 +1857,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   disabled={detectingBrowsers}
                                   onClick={() => void refreshDetectedBrowsers()}
                                   aria-label={isAr ? "تحديث المتصفحات" : "Refresh browsers"}
-                                  className="fl-focus p-1.5 rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] text-[#64748b] dark:text-[#A1A1AA] cursor-pointer transition-colors disabled:opacity-50"
+                                  className="fl-focus p-1.5 rounded-lg border border-[#e2e8f0] dark:border-[#46464E] bg-[#f8fafc] dark:bg-[#0D0E15] hover:bg-[#eef2f6] dark:hover:bg-[#292931] text-[#64748b] dark:text-[#C6C5CF] cursor-pointer transition-colors disabled:opacity-50"
                                 >
                                   <RefreshCw
                                     className={`w-3.5 h-3.5 ${
@@ -1880,7 +1876,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   return (
                                     <div
                                       key={b.id}
-                                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] min-w-0"
+                                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-[#e2e8f0] dark:border-[#46464E] bg-[#f8fafc] dark:bg-[#0D0E15] min-w-0"
                                     >
                                       <div className="flex items-center gap-2 min-w-0">
                                         {b.id === "firefox" ? (
@@ -1888,13 +1884,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                         ) : b.id === "edge" ? (
                                           <Globe className="w-4 h-4 text-emerald-500 shrink-0" />
                                         ) : (
-                                          <Chrome className="w-4 h-4 text-[#6366f1] shrink-0" />
+                                          <Chrome className="w-4 h-4 text-[#2563EB] shrink-0" />
                                         )}
                                         <div className="min-w-0">
-                                          <div className="text-xs font-semibold text-[#0f172a] dark:text-[#F4F4F5] truncate">
+                                          <div className="text-xs font-semibold text-[#0f172a] dark:text-[#E3E1EC] truncate">
                                             {b.name}
                                           </div>
-                                          <div className="text-[10px] text-[#64748b] dark:text-[#A1A1AA] truncate">
+                                          <div className="text-[10px] text-[#64748b] dark:text-[#C6C5CF] truncate">
                                             {b.extensionInstalled
                                               ? isAr
                                                 ? "مثبّت مسبقاً"
@@ -1925,8 +1921,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                           launched
                                             ? "bg-emerald-600 text-white"
                                             : b.extensionInstalled
-                                            ? "border border-[#e2e8f0] dark:border-[#27272A] bg-[#ffffff] dark:bg-[#18181B] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] text-[#0f172a] dark:text-[#F4F4F5]"
-                                            : "bg-[#6366f1] hover:bg-[#4f46e5] text-white"
+                                            ? "border border-[#e2e8f0] dark:border-[#46464E] bg-[#ffffff] dark:bg-[#1A1B23] hover:bg-[#eef2f6] dark:hover:bg-[#292931] text-[#0f172a] dark:text-[#E3E1EC]"
+                                            : "bg-[#2563EB] hover:bg-[#004AC6] text-white"
                                         }`}
                                       >
                                         {launched ? (
@@ -1953,7 +1949,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 })}
                               </div>
                             ) : (
-                              <div className="text-[11px] text-[#64748b] dark:text-[#A1A1AA]">
+                              <div className="text-[11px] text-[#64748b] dark:text-[#C6C5CF]">
                                 {isAr
                                   ? "اضغط «فتح مجلد الإضافة» من الأسفل أو انسخ المسار وأضفه في صفحة إضافات متصفحك."
                                   : "Open the extension folder below or copy the path to load it in your browser."}
@@ -1968,20 +1964,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             type="button"
                             aria-expanded={storeOptionsOpen}
                             onClick={() => setStoreOptionsOpen((prev) => !prev)}
-                            className="fl-focus w-full flex items-center justify-between gap-3 px-4 py-3 text-start hover:bg-[#f8fafc] dark:hover:bg-[#1F1F23] transition-colors cursor-pointer"
+                            className="fl-focus w-full flex items-center justify-between gap-3 px-4 py-3 text-start hover:bg-[#f8fafc] dark:hover:bg-[#292931] transition-colors cursor-pointer"
                           >
                             <div className="min-w-0">
-                              <div className="text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5]">
+                              <div className="text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC]">
                                 {isAr ? "اختيارات المتجر" : "Extension Store Options"}
                               </div>
-                              <div className="text-[11px] text-[#64748b] dark:text-[#A1A1AA] mt-0.5">
+                              <div className="text-[11px] text-[#64748b] dark:text-[#C6C5CF] mt-0.5">
                                 {isAr
                                   ? "روابط متاجر المتصفحات وتثبيت الإضافة يدوياً"
                                   : "Browser web store links and unpacked extension folder"}
                               </div>
                             </div>
                             <ChevronDown
-                              className={`w-4 h-4 text-[#64748b] dark:text-[#A1A1AA] shrink-0 transition-transform duration-200 ${
+                              className={`w-4 h-4 text-[#64748b] dark:text-[#C6C5CF] shrink-0 transition-transform duration-200 ${
                                 storeOptionsOpen ? "rotate-180" : ""
                               }`}
                             />
@@ -1994,9 +1990,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 animate={{ height: "auto", opacity: 1 }}
                                 exit={{ height: 0, opacity: 0 }}
                                 transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                                className="overflow-hidden border-t border-[#e2e8f0]/75 dark:border-[#27272A]"
+                                className="overflow-hidden border-t border-[#e2e8f0]/75 dark:border-[#46464E]"
                               >
-                                <div className="divide-y divide-[#e2e8f0]/75 dark:divide-[#27272A]">
+                                <div className="divide-y divide-[#e2e8f0]/75 dark:divide-[#46464E]">
                                   {browsers.map((b) => (
                                     <div
                                       key={b.name}
@@ -2004,7 +2000,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     >
                                       <div className="flex items-center gap-2.5 min-w-0 flex-1">
                                         {b.icon}
-                                        <span className="font-medium text-[#0f172a] dark:text-[#F4F4F5] truncate">
+                                        <span className="font-medium text-[#0f172a] dark:text-[#E3E1EC] truncate">
                                           {b.name}
                                         </span>
                                       </div>
@@ -2012,7 +2008,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                         href={b.href}
                                         target="_blank"
                                         rel="noreferrer"
-                                        className="fl-focus px-3 py-1.5 rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] font-medium text-[#0f172a] dark:text-[#F4F4F5] whitespace-nowrap transition shrink-0"
+                                        className="fl-focus px-3 py-1.5 rounded-lg border border-[#e2e8f0] dark:border-[#46464E] bg-[#f8fafc] dark:bg-[#0D0E15] hover:bg-[#eef2f6] dark:hover:bg-[#292931] font-medium text-[#0f172a] dark:text-[#E3E1EC] whitespace-nowrap transition shrink-0"
                                       >
                                         {isAr ? "المتجر" : "Store"}
                                       </a>
@@ -2020,7 +2016,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   ))}
                                   {window.fluxRealm?.openExtensionFolder && (
                                     <div className="flex items-center justify-between gap-2 px-4 py-2.5 min-w-0">
-                                      <span className="text-[11px] text-[#64748b] dark:text-[#A1A1AA]">
+                                      <span className="text-[11px] text-[#64748b] dark:text-[#C6C5CF]">
                                         {isAr
                                           ? "تثبيت الإضافة يدوياً في وضع المطور"
                                           : "Load unpacked extension folder manually"}
@@ -2030,9 +2026,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                         onClick={() =>
                                           window.fluxRealm?.openExtensionFolder?.()
                                         }
-                                        className="fl-focus inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] text-[#0f172a] dark:text-[#F4F4F5] cursor-pointer transition shrink-0"
+                                        className="fl-focus inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#e2e8f0] dark:border-[#46464E] bg-[#f8fafc] dark:bg-[#0D0E15] hover:bg-[#eef2f6] dark:hover:bg-[#292931] text-[#0f172a] dark:text-[#E3E1EC] cursor-pointer transition shrink-0"
                                       >
-                                        <FolderOpen className="w-3.5 h-3.5 text-[#6366f1] dark:text-[#6366F1]" />
+                                        <FolderOpen className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#2563EB]" />
                                         <span>
                                           {isAr
                                             ? "فتح مجلد الإضافة"
@@ -2068,8 +2064,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             onClick={() => setShowVideoOverlayPreview((v) => !v)}
                             className={`fl-focus inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-lg border transition-colors cursor-pointer shrink-0 ${
                               showVideoOverlayPreview
-                                ? "border-[#6366f1] dark:border-[#6366F1] bg-[#eef2ff] dark:bg-[#6366F1]/14 text-[#6366f1] dark:text-[#A5B4FC]"
-                                : "border-[#e2e8f0] dark:border-[#27272A] bg-[#ffffff] dark:bg-[#18181B] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] text-[#475569] dark:text-[#A1A1AA]"
+                                ? "border-[#2563EB] dark:border-[#2563EB] bg-[#DCE9FF] dark:bg-[#2563EB]/14 text-[#2563EB] dark:text-[#B4C5FF]"
+                                : "border-[#e2e8f0] dark:border-[#46464E] bg-[#ffffff] dark:bg-[#1A1B23] hover:bg-[#eef2f6] dark:hover:bg-[#292931] text-[#475569] dark:text-[#C6C5CF]"
                             }`}
                           >
                             <Eye className="w-3.5 h-3.5" />
@@ -2117,23 +2113,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   }}
                                   className={`fl-focus flex items-start justify-between gap-2.5 p-3 rounded-xl border text-start transition-colors cursor-pointer min-w-0 ${
                                     active
-                                      ? "border-[#6366f1] dark:border-[#6366F1] bg-[#eef2ff] dark:bg-[#6366F1]/14 text-[#0f172a] dark:text-[#F4F4F5]"
-                                      : "border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] text-[#0f172a] dark:text-[#F4F4F5]"
+                                      ? "border-[#2563EB] dark:border-[#2563EB] bg-[#DCE9FF] dark:bg-[#2563EB]/14 text-[#0f172a] dark:text-[#E3E1EC]"
+                                      : "border-[#e2e8f0] dark:border-[#46464E] bg-[#f8fafc] dark:bg-[#0D0E15] hover:bg-[#eef2f6] dark:hover:bg-[#292931] text-[#0f172a] dark:text-[#E3E1EC]"
                                   }`}
                                 >
                                   <div className="min-w-0">
                                     <div className="text-xs font-semibold truncate">
                                       {mode.title}
                                     </div>
-                                    <div className="text-[11px] text-[#64748b] dark:text-[#A1A1AA] leading-snug mt-0.5">
+                                    <div className="text-[11px] text-[#64748b] dark:text-[#C6C5CF] leading-snug mt-0.5">
                                       {mode.desc}
                                     </div>
                                   </div>
                                   <span
                                     className={`w-5 h-5 rounded-full grid place-items-center shrink-0 mt-0.5 transition-colors ${
                                       active
-                                        ? "bg-[#6366f1] text-white"
-                                        : "border border-[#e2e8f0] dark:border-[#27272A] bg-[#ffffff] dark:bg-[#18181B] text-transparent"
+                                        ? "bg-[#2563EB] text-white"
+                                        : "border border-[#e2e8f0] dark:border-[#46464E] bg-[#ffffff] dark:bg-[#1A1B23] text-transparent"
                                     }`}
                                   >
                                     <Check className="w-3 h-3" />
@@ -2143,12 +2139,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             })}
                           </div>
 
-                          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#e2e8f0]/75 dark:border-[#27272A]">
+                          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#e2e8f0]/75 dark:border-[#46464E]">
                             <div className="min-w-0">
-                              <div className="text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5]">
+                              <div className="text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC]">
                                 {isAr ? "موضع زر التحميل" : "Corner Placement"}
                               </div>
-                              <div className="text-[11px] text-[#64748b] dark:text-[#A1A1AA]">
+                              <div className="text-[11px] text-[#64748b] dark:text-[#C6C5CF]">
                                 {isAr
                                   ? "ينتقل تلقائياً للجهة المقابلة إذا تعارض مع بطاقات يوتيوب"
                                   : "Automatically mirrors if YouTube Info Cards occupy that corner"}
@@ -2157,7 +2153,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <div
                               role="group"
                               aria-label={isAr ? "موضع زر التحميل" : "Corner placement"}
-                              className="inline-flex p-0.5 rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] shrink-0"
+                              className="inline-flex p-0.5 rounded-lg border border-[#e2e8f0] dark:border-[#46464E] bg-[#f8fafc] dark:bg-[#0D0E15] shrink-0"
                             >
                               {(
                                 [
@@ -2179,8 +2175,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     }
                                     className={`fl-focus px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                                       activeSide
-                                        ? "bg-[#6366f1] text-white shadow-xs"
-                                        : "text-[#64748b] dark:text-[#A1A1AA] hover:text-[#0f172a] dark:hover:text-[#F4F4F5]"
+                                        ? "bg-[#2563EB] text-white shadow-xs"
+                                        : "text-[#64748b] dark:text-[#C6C5CF] hover:text-[#0f172a] dark:hover:text-[#E3E1EC]"
                                     }`}
                                   >
                                     {side.label}
@@ -2191,12 +2187,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </div>
 
                           {(draft.videoButtonStyle ?? "watermark") === "watermark" && (
-                            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#e2e8f0]/75 dark:border-[#27272A]">
+                            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#e2e8f0]/75 dark:border-[#46464E]">
                               <div className="min-w-0">
-                                <div className="text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5]">
+                                <div className="text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC]">
                                   {isAr ? "شكل أيقونة الفيديو" : "Overlay Icon Shape"}
                                 </div>
-                                <div className="text-[11px] text-[#64748b] dark:text-[#A1A1AA]">
+                                <div className="text-[11px] text-[#64748b] dark:text-[#C6C5CF]">
                                   {isAr
                                     ? "اختر الشكل الهندسي لزر التحميل فوق مشغل الفيديو"
                                     : "Choose the outer shape of the video download overlay icon"}
@@ -2205,7 +2201,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <div
                                 role="group"
                                 aria-label={isAr ? "شكل أيقونة الفيديو" : "Overlay icon shape"}
-                                className="inline-flex p-0.5 rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] shrink-0"
+                                className="inline-flex p-0.5 rounded-lg border border-[#e2e8f0] dark:border-[#46464E] bg-[#f8fafc] dark:bg-[#0D0E15] shrink-0"
                               >
                                 {(
                                   [
@@ -2231,8 +2227,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                       }
                                       className={`fl-focus px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                                         activeShape
-                                          ? "bg-[#6366f1] text-white shadow-xs"
-                                          : "text-[#64748b] dark:text-[#A1A1AA] hover:text-[#0f172a] dark:hover:text-[#F4F4F5]"
+                                          ? "bg-[#2563EB] text-white shadow-xs"
+                                          : "text-[#64748b] dark:text-[#C6C5CF] hover:text-[#0f172a] dark:hover:text-[#E3E1EC]"
                                       }`}
                                     >
                                       {shape.label}
@@ -2244,12 +2240,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           )}
 
                           {(draft.videoButtonStyle ?? "watermark") === "tab" && (
-                            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#e2e8f0]/75 dark:border-[#27272A]">
+                            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#e2e8f0]/75 dark:border-[#46464E]">
                               <div className="min-w-0">
-                                <div className="text-xs font-medium text-[#0f172a] dark:text-[#F4F4F5]">
+                                <div className="text-xs font-medium text-[#0f172a] dark:text-[#E3E1EC]">
                                   {isAr ? "مظهر شريط التحميل" : "Bar Appearance"}
                                 </div>
-                                <div className="text-[11px] text-[#64748b] dark:text-[#A1A1AA]">
+                                <div className="text-[11px] text-[#64748b] dark:text-[#C6C5CF]">
                                   {isAr
                                     ? "تحديد لون شريط التحميل فوق مشغل الفيديو"
                                     : "Choose the color theme for the video download bar"}
@@ -2258,7 +2254,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <div
                                 role="group"
                                 aria-label={isAr ? "مظهر شريط التحميل" : "Bar appearance"}
-                                className="inline-flex p-0.5 rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] shrink-0"
+                                className="inline-flex p-0.5 rounded-lg border border-[#e2e8f0] dark:border-[#46464E] bg-[#f8fafc] dark:bg-[#0D0E15] shrink-0"
                               >
                                 {(
                                   [
@@ -2281,8 +2277,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                       }
                                       className={`fl-focus px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                                         activeTheme
-                                          ? "bg-[#6366f1] text-white shadow-xs"
-                                          : "text-[#64748b] dark:text-[#A1A1AA] hover:text-[#0f172a] dark:hover:text-[#F4F4F5]"
+                                          ? "bg-[#2563EB] text-white shadow-xs"
+                                          : "text-[#64748b] dark:text-[#C6C5CF] hover:text-[#0f172a] dark:hover:text-[#E3E1EC]"
                                       }`}
                                     >
                                       {opt.label}
@@ -2318,7 +2314,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                       className="relative mx-auto w-full max-w-[340px] pt-1"
                                     >
                                       <div className="relative aspect-video w-full">
-                                        <div className="relative h-full w-full rounded-xl overflow-hidden border border-[#e2e8f0] dark:border-[#27272A] bg-gradient-to-br from-[#172554] via-[#1e3a8a] to-[#0f172a] shadow-inner select-none">
+                                        <div className="relative h-full w-full rounded-xl overflow-hidden border border-[#e2e8f0] dark:border-[#46464E] bg-gradient-to-br from-[#172554] via-[#1e3a8a] to-[#0f172a] shadow-inner select-none">
                                           <svg
                                             viewBox="0 0 340 191"
                                             className="w-full h-full object-cover opacity-85"
@@ -2466,7 +2462,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                 }}
                                                 className="min-w-[164px] rounded-[11px] p-1 text-[9.5px]"
                                               >
-                                                <div className="flex items-center gap-1.5 px-1.5 pt-1 pb-1.5 mb-0.5 border-b border-[#a5b4fc]/20">
+                                                <div className="flex items-center gap-1.5 px-1.5 pt-1 pb-1.5 mb-0.5 border-b border-[#B4C5FF]/20">
                                                   <BrandMark variant="brand" size={12} className="shrink-0" />
                                                   <span className="truncate text-[9px] font-semibold text-[#F8FAFC]">
                                                     Sample Video
@@ -2481,14 +2477,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                     key={row.badge}
                                                     type="button"
                                                     onClick={() => setWatermarkPreviewMenuOpen(false)}
-                                                    className="flex items-center justify-between gap-2 w-full text-left px-1.5 py-1 rounded-[7px] hover:bg-[#6366f1]/[0.22] cursor-pointer"
+                                                    className="flex items-center justify-between gap-2 w-full text-left px-1.5 py-1 rounded-[7px] hover:bg-[#2563EB]/[0.22] cursor-pointer"
                                                   >
                                                     <span className="inline-flex items-center gap-1">
                                                       <span
                                                         className={`px-1 py-0.5 rounded-[4px] text-[8.5px] font-bold leading-none tabular-nums ${
                                                           row.isAudio
                                                             ? "bg-[#06b6d4]/[0.22] text-[#67E8F9]"
-                                                            : "bg-[#6366f1]/[0.28] text-[#C7D2FE]"
+                                                            : "bg-[#2563EB]/[0.28] text-[#C7D2FE]"
                                                         }`}
                                                       >
                                                         {row.badge}
@@ -2570,7 +2566,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                 >
                                                   <span
                                                     className={`inline-flex items-center justify-center w-[11px] h-[11px] rounded-[2.5px] shrink-0 ${
-                                                      previewTabIsDark ? "bg-transparent" : "bg-[#6366f1]"
+                                                      previewTabIsDark ? "bg-transparent" : "bg-[#2563EB]"
                                                     }`}
                                                   >
                                                     <BrandMark
@@ -2649,7 +2645,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                 >
                                                   <div
                                                     className={`flex items-center gap-1.5 px-1.5 pt-1 pb-1.5 mb-0.5 border-b ${
-                                                      previewTabIsDark ? "border-[#a5b4fc]/20" : "border-[#6366f1]/15"
+                                                      previewTabIsDark ? "border-[#B4C5FF]/20" : "border-[#2563EB]/15"
                                                     }`}
                                                   >
                                                     <BrandMark variant="brand" size={12} className="shrink-0" />
@@ -2675,8 +2671,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                       }}
                                                       className={`flex items-center justify-between gap-2 w-full text-left px-1.5 py-1 rounded-[7px] cursor-pointer ${
                                                         previewTabIsDark
-                                                          ? "hover:bg-[#6366f1]/[0.22]"
-                                                          : "hover:bg-[#6366f1]/[0.12]"
+                                                          ? "hover:bg-[#2563EB]/[0.22]"
+                                                          : "hover:bg-[#2563EB]/[0.12]"
                                                       }`}
                                                     >
                                                       <span className="inline-flex items-center gap-1">
@@ -2687,8 +2683,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                                 ? "bg-[#06b6d4]/[0.22] text-[#67E8F9]"
                                                                 : "bg-[#06b6d4]/[0.14] text-[#0E7490]"
                                                               : previewTabIsDark
-                                                              ? "bg-[#6366f1]/[0.28] text-[#C7D2FE]"
-                                                              : "bg-[#6366f1]/[0.14] text-[#4338CA]"
+                                                              ? "bg-[#2563EB]/[0.28] text-[#C7D2FE]"
+                                                              : "bg-[#2563EB]/[0.14] text-[#4338CA]"
                                                           }`}
                                                         >
                                                           {item.badge}
@@ -2720,7 +2716,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                       {(draft.videoButtonStyle ?? "watermark") === "watermark" ? (
                                         <div
                                           dir={isAr ? "rtl" : "ltr"}
-                                          className="mt-2 flex flex-wrap items-center justify-center gap-2 text-[11px] text-[#64748b] dark:text-[#A1A1AA] text-center"
+                                          className="mt-2 flex flex-wrap items-center justify-center gap-2 text-[11px] text-[#64748b] dark:text-[#C6C5CF] text-center"
                                         >
                                             <span>
                                               {isAr
@@ -2734,7 +2730,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                 setWatermarkPreviewDismissed(false);
                                                 setWatermarkPreviewContextOpen(false);
                                               }}
-                                              className="font-semibold text-[#6366f1] hover:underline cursor-pointer"
+                                              className="font-semibold text-[#2563EB] hover:underline cursor-pointer"
                                             >
                                               {isAr ? "إعادة إظهار" : "Restore"}
                                             </button>
@@ -2743,7 +2739,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                       ) : (
                                         <div
                                           dir={isAr ? "rtl" : "ltr"}
-                                          className="mt-2 flex flex-wrap items-center justify-center gap-2 text-[11px] text-[#64748b] dark:text-[#A1A1AA] text-center"
+                                          className="mt-2 flex flex-wrap items-center justify-center gap-2 text-[11px] text-[#64748b] dark:text-[#C6C5CF] text-center"
                                         >
                                             <span>
                                               {isAr
@@ -2758,7 +2754,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                                 setTabPreviewMenuOpen(false);
                                                 setTabPreviewContextOpen(false);
                                               }}
-                                              className="font-semibold text-[#6366f1] hover:underline cursor-pointer"
+                                              className="font-semibold text-[#2563EB] hover:underline cursor-pointer"
                                             >
                                               {isAr ? "إعادة إظهار" : "Restore"}
                                             </button>
@@ -2813,7 +2809,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           }
                         />
                         <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 min-w-0">
-                          <span className="text-[11px] text-[#64748b] dark:text-[#A1A1AA] min-w-0 flex-1">
+                          <span className="text-[11px] text-[#64748b] dark:text-[#C6C5CF] min-w-0 flex-1">
                             {isAr
                               ? "تسجيل FluxGet في ويندوز كمُعالج افتراضي لروابط التورنت وملفات .torrent."
                               : "Register FluxGet as the Windows system handler for magnet links & .torrent files."}
@@ -2828,7 +2824,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     onClick={() =>
                                       window.fluxRealm?.openDefaultAppsSettings?.()
                                     }
-                                    className="fl-focus inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] text-[#0f172a] dark:text-[#F4F4F5] cursor-pointer transition"
+                                    className="fl-focus inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-[#e2e8f0] dark:border-[#46464E] bg-[#f8fafc] dark:bg-[#0D0E15] hover:bg-[#eef2f6] dark:hover:bg-[#292931] text-[#0f172a] dark:text-[#E3E1EC] cursor-pointer transition"
                                   >
                                     <ExternalLink className="w-3 h-3" />
                                     <span>
@@ -2877,7 +2873,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <button
                             type="submit"
                             disabled={!excludeDomain.trim()}
-                            className="fl-focus inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] disabled:opacity-50 text-[#0f172a] dark:text-[#F4F4F5] cursor-pointer transition shrink-0"
+                            className="fl-focus inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-[#e2e8f0] dark:border-[#46464E] bg-[#f8fafc] dark:bg-[#0D0E15] hover:bg-[#eef2f6] dark:hover:bg-[#292931] disabled:opacity-50 text-[#0f172a] dark:text-[#E3E1EC] cursor-pointer transition shrink-0"
                           >
                             <ShieldBan className="w-3.5 h-3.5 text-rose-500" />
                             <span>{isAr ? "استبعاد" : "Exclude"}</span>
@@ -2931,16 +2927,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                         <button
                           type="submit"
-                          className="fl-focus inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#6366f1] hover:bg-[#5558e6] dark:bg-[#6366F1] dark:hover:bg-[#5B5CE6] text-white cursor-pointer transition shrink-0"
+                          className="fl-focus inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] text-white cursor-pointer transition shrink-0"
                         >
                           <Plus className="w-3.5 h-3.5" />
                           <span>{isAr ? "إضافة قاعدة" : "Add Rule"}</span>
                         </button>
                       </form>
 
-                      <div className="divide-y divide-[#e2e8f0]/75 dark:divide-[#27272A] max-h-64 overflow-y-auto overflow-x-hidden min-w-0">
+                      <div className="divide-y divide-[#e2e8f0]/75 dark:divide-[#46464E] max-h-64 overflow-y-auto overflow-x-hidden min-w-0">
                         {draftExclusions.length === 0 ? (
-                          <div className="px-4 py-6 text-center text-xs text-[#64748b] dark:text-[#A1A1AA]">
+                          <div className="px-4 py-6 text-center text-xs text-[#64748b] dark:text-[#C6C5CF]">
                             {isAr
                               ? "لا توجد قواعد استبعاد مضافة حالياً"
                               : "No exclusion rules added yet"}
@@ -2955,12 +2951,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 <ShieldBan className="w-4 h-4 text-rose-500 shrink-0" />
                                 <div className="min-w-0 flex-1">
                                   <span
-                                    className="font-mono-tabular font-semibold text-[#0f172a] dark:text-[#F4F4F5] truncate block"
+                                    className="font-mono-tabular font-semibold text-[#0f172a] dark:text-[#E3E1EC] truncate block"
                                     dir="ltr"
                                   >
                                     {rule.pattern}
                                   </span>
-                                  <span className="text-[11px] text-[#64748b] dark:text-[#A1A1AA]">
+                                  <span className="text-[11px] text-[#64748b] dark:text-[#C6C5CF]">
                                     {rule.ruleType === "domain"
                                       ? isAr
                                         ? "نطاق"
@@ -3011,14 +3007,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </motion.div>
               </AnimatePresence>
+              </div>
             </div>
 
             {/* Footer */}
-            <div className="shrink-0 flex flex-wrap items-center justify-end gap-2 px-5 py-3.5 border-t border-[#e2e8f0] dark:border-[#27272A] bg-[#ffffff] dark:bg-[#18181B]">
+            <div className="shrink-0 flex flex-wrap items-center justify-end gap-2.5 px-6 py-4 border-t border-[var(--cp-outline-variant)]/50">
               <button
                 type="button"
                 onClick={handleCancel}
-                className="fl-focus px-4 py-2 text-xs font-medium rounded-lg border border-[#e2e8f0] dark:border-[#27272A] bg-[#f8fafc] dark:bg-[#111113] hover:bg-[#eef2f6] dark:hover:bg-[#1F1F23] text-[#0f172a] dark:text-[#F4F4F5] cursor-pointer transition-all duration-150 ease-out active:scale-[0.97]"
+                className="fl-focus cp-tonal-btn h-9 px-4 text-[13px] font-medium rounded-xl cursor-pointer transition-colors"
               >
                 {t.cancel}
               </button>
@@ -3026,14 +3023,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="button"
                 disabled={!hasUnsavedChanges}
                 onClick={() => handleSave(false)}
-                className="fl-focus px-4 py-2 text-xs font-semibold rounded-lg border border-[#6366f1] dark:border-[#6366F1] text-[#6366f1] dark:text-[#A5B4FC] hover:bg-[#eef2ff] dark:hover:bg-[#6366F1]/14 disabled:opacity-45 disabled:pointer-events-none disabled:cursor-not-allowed cursor-pointer transition-all duration-150 ease-out active:scale-[0.97]"
+                className="fl-focus cp-tonal-btn h-9 px-4 text-[13px] font-semibold rounded-xl disabled:opacity-45 disabled:pointer-events-none cursor-pointer transition-colors"
               >
                 {t.apply}
               </button>
               <button
                 type="button"
                 onClick={() => handleSave(true)}
-                className="fl-focus px-4 py-2 text-xs font-semibold rounded-lg bg-[#6366f1] hover:bg-[#5558e6] dark:bg-[#6366F1] dark:hover:bg-[#5B5CE6] text-white cursor-pointer transition-all duration-150 ease-out active:scale-[0.97]"
+                className="fl-focus fl-brand-primary h-9 px-5 text-[13px] font-semibold rounded-xl cursor-pointer transition-colors"
               >
                 {t.ok}
               </button>

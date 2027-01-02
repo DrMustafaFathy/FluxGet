@@ -22,6 +22,8 @@ import {
   PendingStartEntry,
 } from "./utils/miniWindow";
 import { NetworksModal } from "./components/NetworksModal";
+import { MiniWindowPreviewOverlay } from "./components/MiniWindowPreviewOverlay";
+import { NetworkBondingView } from "./components/fluent/NetworkBondingView";
 import { PropertiesModal } from "./components/PropertiesModal";
 import { SchedulerView } from "./components/SchedulerView";
 import { SettingsModal } from "./components/SettingsModal";
@@ -337,6 +339,7 @@ export default function App() {
 
   // Unified Multi-Tab Mini Window state (transitions cleanly: start -> progress -> complete)
   const [miniSession, setMiniSession] = useState<MiniWindowSession>({ open: false });
+  const [miniPreviewOpen, setMiniPreviewOpen] = useState(false);
   const [deleteTargetTask, setDeleteTargetTask] = useState<DownloadTask | null>(null);
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
@@ -2237,7 +2240,13 @@ export default function App() {
             t.status === "merging" ||
             t.status === "queued"
         );
-        const postAction = curSettings.postDownloadAction ?? "none";
+        const activeScheduleJob = schedulesRef.current.find((job) =>
+          isScheduleJobActiveNow(job, new Date())
+        );
+        const postAction =
+          (latestDone.startedBySchedule && activeScheduleJob?.postDownloadAction) ||
+          curSettings.postDownloadAction ||
+          "none";
 
         if (!anyRemainingActiveOrQueued && postAction !== "none") {
           if (postAction === "openFolder") {
@@ -3681,7 +3690,7 @@ export default function App() {
           break;
         case "openNetworks":
           window.fluxRealm?.presentWindow?.().catch(() => {});
-          setNetworksOpen(true);
+          setActiveView("networks");
           break;
         case "resetDataUsage":
           void resetDataUsageStats();
@@ -3784,7 +3793,7 @@ export default function App() {
             multiWanCount={activeMultiWanCount}
             hasUpdateAvailable={hasUpdateAvailable}
             onChangeView={handleChangeWorkspaceView}
-            onOpenNetworks={() => setNetworksOpen(true)}
+            onOpenNetworks={() => setActiveView("networks")}
             onToggleTheme={() =>
               void handleApplySettings({
                 ...settingsRef.current,
@@ -3804,10 +3813,20 @@ export default function App() {
             <FluxBar
               locale={settings.language}
               activeView={activeView}
+              detailTitle={
+                expandedTaskId
+                  ? settings.language === "ar"
+                    ? "تفاصيل التحميل"
+                    : "Download Details"
+                  : null
+              }
               multiWanCount={activeMultiWanCount}
               hasUpdateAvailable={hasUpdateAvailable}
               onOpenUpdates={() => setUpdateModalOpen(true)}
-              onOpenNetworks={() => setNetworksOpen(true)}
+              onOpenNetworks={() => setActiveView("networks")}
+              onOpenMiniPreview={
+                !window.fluxRealm?.isElectron ? () => setMiniPreviewOpen(true) : undefined
+              }
               isMaximized={isMaximized}
               onMinimizeWindow={handleMinimizeWindow}
               onToggleMaximizeWindow={handleToggleMaximizeWindow}
@@ -3919,6 +3938,17 @@ export default function App() {
                         onDeleteJob={(id) => realmDb.remove("ScheduleJob", id)}
                       />
                     )}
+
+                    {activeView === "networks" && (
+                      <NetworkBondingView
+                        locale={settings.language}
+                        settings={settings}
+                        ifaceSeries={globalIfaceSeries}
+                        dataUsage={dataUsageSummary}
+                        onApplySettings={handleApplySettings}
+                        onResetDataUsage={() => void resetDataUsageStats()}
+                      />
+                    )}
                   </motion.div>
                 </AnimatePresence>
               </div>
@@ -3948,7 +3978,10 @@ export default function App() {
                       dataUsage={dataUsageSummary}
                       onResetDataUsage={() => void resetDataUsageStats()}
                       onClose={() => setIsTelemetryOpen(false)}
-                      onOpenNetworks={() => setNetworksOpen(true)}
+                      onOpenNetworks={() => {
+                        setIsTelemetryOpen(false);
+                        setActiveView("networks");
+                      }}
                       mode="popover"
                     />
                   </motion.div>
@@ -4150,6 +4183,15 @@ export default function App() {
             )}
           </AnimatePresence>
         </div>
+
+        {!window.fluxRealm?.isElectron && (
+          <MiniWindowPreviewOverlay
+            locale={settings.language}
+            settings={settings}
+            isOpen={miniPreviewOpen}
+            onClose={() => setMiniPreviewOpen(false)}
+          />
+        )}
 
         <CustomTooltip />
       </div>

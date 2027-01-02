@@ -37,7 +37,7 @@ export const BulkActionsBar: React.FC<BulkActionsBarProps> = ({
   }, [visible, onClear]);
 
   const btn =
-    "fl-focus h-8 inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--fl-stroke)] bg-[var(--fl-card)] hover:bg-[var(--fl-card-hover)] text-[12px] font-medium text-[var(--fl-text)] cursor-pointer transition-all duration-150 ease-out active:scale-[0.97] disabled:opacity-40 disabled:cursor-not-allowed";
+    "fl-focus h-8 inline-flex items-center gap-1.5 px-3 rounded-full cp-tonal-btn text-[12px] font-medium cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed";
 
   return (
     <div className="fixed bottom-6 inset-x-0 z-40 flex justify-center pointer-events-none">
@@ -67,7 +67,7 @@ export const BulkActionsBar: React.FC<BulkActionsBarProps> = ({
             <button
               type="button"
               onClick={onDelete}
-              className="fl-focus h-8 inline-flex items-center gap-1.5 px-3 rounded-lg border border-[#F43F5E]/35 bg-[#F43F5E]/10 hover:bg-[#F43F5E]/18 text-[12px] font-medium text-[#F43F5E] cursor-pointer transition-all duration-150 ease-out active:scale-[0.97]"
+              className="fl-focus h-8 inline-flex items-center gap-1.5 px-3 rounded-full bg-[var(--cp-error-container)] text-[var(--cp-error)] hover:opacity-90 text-[12px] font-semibold cursor-pointer transition-opacity"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>{isAr ? "حذف" : "Delete"}</span>
@@ -125,7 +125,7 @@ export const BulkDeleteModal: React.FC<BulkDeleteModalProps> = ({ locale, open, 
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[1.5px] p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
         >
           <motion.div
             role="dialog"

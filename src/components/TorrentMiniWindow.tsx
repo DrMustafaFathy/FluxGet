@@ -157,7 +157,7 @@ export const TorrentMiniWindow: React.FC<TorrentMiniWindowProps> = ({
     : isPaused || isQueued
     ? "bg-[#F59E0B]"
     : isActive
-    ? "bg-[#6366F1]"
+    ? "bg-[#2563EB]"
     : "bg-[#10B981]";
 
   const statusLabel = isFailed
@@ -285,7 +285,7 @@ export const TorrentMiniWindow: React.FC<TorrentMiniWindowProps> = ({
                   : isPaused || isQueued
                   ? "#F59E0B"
                   : isActive
-                  ? "#6366F1"
+                  ? "#2563EB"
                   : "#10B981",
               }}
               title={task.errorMessage || undefined}
@@ -309,7 +309,7 @@ export const TorrentMiniWindow: React.FC<TorrentMiniWindowProps> = ({
               aria-valuenow={pct}
               aria-valuemin={0}
               aria-valuemax={100}
-              className="h-2.5 flex-1 min-w-0 rounded-full bg-slate-200 dark:bg-[#27272A] overflow-hidden"
+              className="h-2.5 flex-1 min-w-0 rounded-full bg-slate-200 dark:bg-[#46464E] overflow-hidden"
             >
               <div
                 className={`h-full rounded-full transition-[width] duration-200 ease-out ${progressFillClass}`}
@@ -318,7 +318,7 @@ export const TorrentMiniWindow: React.FC<TorrentMiniWindowProps> = ({
             </div>
             <span
               dir="ltr"
-              className="text-[11.5px] font-bold font-mono-tabular tabular-nums text-slate-900 dark:text-[#F4F4F5] shrink-0"
+              className="text-[11.5px] font-bold font-mono-tabular tabular-nums text-slate-900 dark:text-[#E3E1EC] shrink-0"
             >
               {pct}%
             </span>

@@ -216,6 +216,7 @@ export interface ScheduleJob {
   bandwidthCapKbps: number;
   repeat: "once" | "daily" | "weekdays" | "custom";
   daysJson?: string; // JSON array of weekday numbers 0..6 (Sun..Sat)
+  postDownloadAction?: PostDownloadAction;
   enabled: boolean;
   taskIdsJson: string;
   createdAt: number;
@@ -247,7 +248,7 @@ export interface DataUsageSummary {
   monthNetworks: DataUsageNetworkEntry[];
 }
 
-export type WorkspaceView = "downloads" | "scheduler";
+export type WorkspaceView = "downloads" | "scheduler" | "networks";
 
 export type AppUpdateStage =
   | "idle"

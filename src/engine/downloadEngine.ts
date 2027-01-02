@@ -523,6 +523,10 @@ export async function startOrResumeDownloadTask(
           selectedFileIndexes = undefined;
         }
       }
+      const effectiveIfaceLimits = resolveEffectiveInterfaceLimits(
+        workingTask.interfaceBandwidthLimitsJson,
+        settings.interfaceBandwidthLimitsJson
+      );
       const started = await window.fluxRealm.startTorrentDownload({
         taskId: workingTask._id,
         sourceUri: workingTask.url,
@@ -535,9 +539,24 @@ export async function startOrResumeDownloadTask(
         sequential: Boolean(workingTask.torrentSequential),
         seedAfterComplete: false,
         uploadLimitKbps: workingTask.torrentUploadLimitKbps ?? 0,
+        boundInterfaceIps: activeInterfaces.map((i) => i.address),
+        interfaceLimitsKbps: effectiveIfaceLimits,
       });
-      if (started.ok && started.engine === "aria2c") {
-        runElectronTorrentTracker(workingTask, fallbackNet);
+      if (started.ok && (started.engine === "aria2c" || started.engine === "librqbit")) {
+        const torrentFallbackNet: NetworkTarget = started.boundInterface
+          ? {
+              id: started.boundInterface.ip,
+              ip: started.boundInterface.ip,
+              name: started.boundInterface.name,
+              type:
+                started.boundInterface.type === "ethernet" ||
+                started.boundInterface.type === "wifi" ||
+                started.boundInterface.type === "usb"
+                  ? started.boundInterface.type
+                  : "other",
+            }
+          : fallbackNet;
+        runElectronTorrentTracker(workingTask, torrentFallbackNet);
         return;
       }
       clearUsageBaseline(workingTask._id);
@@ -820,7 +839,7 @@ function runElectronTorrentTracker(task: DownloadTask, fallbackNet: NetworkTarge
       runner.aborted = true;
       runner.unsubTorrent?.();
       activeRunners.delete(task._id);
-      recordUsageProgress(task._id, latest.totalBytes, undefined, fallbackNet);
+      recordUsageProgress(task._id, latest.totalBytes, ev.interfaceStats, fallbackNet);
       clearUsageBaseline(task._id);
       void flushPendingDataUsage();
       const segs: SegmentProgress[] = parseSegmentsJsonSafely(latest.segmentsJson).map((s) => ({
@@ -836,6 +855,10 @@ function runElectronTorrentTracker(task: DownloadTask, fallbackNet: NetworkTarge
         etaSeconds: 0,
         sha256: ev.sha256 || latest.sha256,
         segmentsJson: JSON.stringify(segs),
+        interfaceStatsJson:
+          ev.interfaceStats && ev.interfaceStats.length > 0
+            ? JSON.stringify(ev.interfaceStats.map((s) => ({ ...s, speedBps: 0 })))
+            : latest.interfaceStatsJson,
         lastTryAt: Date.now(),
       });
       return;
@@ -859,7 +882,7 @@ function runElectronTorrentTracker(task: DownloadTask, fallbackNet: NetworkTarge
 
     const total = ev.totalBytes > 0 ? ev.totalBytes : latest.totalBytes;
     const clampedDl = total > 0 ? Math.min(total, ev.downloadedBytes) : ev.downloadedBytes;
-    recordUsageProgress(task._id, clampedDl, undefined, fallbackNet);
+    recordUsageProgress(task._id, clampedDl, ev.interfaceStats, fallbackNet);
     const ratio = total > 0 ? Math.min(1, ev.downloadedBytes / total) : 0;
     const segs = buildInitialSegments(total, latest.connections, ratio);
     const remaining = Math.max(0, total - ev.downloadedBytes);
@@ -881,6 +904,10 @@ function runElectronTorrentTracker(task: DownloadTask, fallbackNet: NetworkTarge
       shareRatio: ev.shareRatio ?? latest.shareRatio ?? 0,
       etaSeconds: stableEta,
       segmentsJson: JSON.stringify(segs),
+      interfaceStatsJson:
+        ev.interfaceStats && ev.interfaceStats.length > 0
+          ? JSON.stringify(ev.interfaceStats)
+          : latest.interfaceStatsJson,
       lastTryAt: Date.now(),
     });
   };

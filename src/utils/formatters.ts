@@ -39,11 +39,11 @@ export function formatLastTry(timestamp: number, locale: Locale): string {
 
   if (isToday) {
     return locale === "ar"
-      ? `اليوم ${date.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" })}`
+      ? `اليوم ${date.toLocaleTimeString("ar-EG-u-nu-latn", { hour: "2-digit", minute: "2-digit" })}`
       : `Today ${date.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false })}`;
   }
 
-  return date.toLocaleDateString(locale === "ar" ? "ar-EG" : "en-US", {
+  return date.toLocaleDateString(locale === "ar" ? "ar-EG-u-nu-latn" : "en-US", {
     month: "short",
     day: "numeric",
   });

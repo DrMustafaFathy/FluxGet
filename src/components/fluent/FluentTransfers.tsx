@@ -87,13 +87,13 @@ export const L = {
 } as const;
 
 export const ST_COLOR: Record<DownloadStatus, string> = {
-  downloading: "#6366F1",
+  downloading: "#2563EB",
   paused: "#F59E0B",
   complete: "#10B981",
   error: "#EF4444",
   error_410: "#EF4444",
   queued: "#F59E0B",
-  merging: "#6366F1",
+  merging: "#2563EB",
 };
 
 export interface SparkSeries {
@@ -107,11 +107,11 @@ export interface SparkSeries {
   sharePct?: number;
 }
 
-const FALLBACK_IFACE_COLORS = ["#6366F1", "#10B981", "#22D3EE", "#F59E0B", "#F43F5E"];
+const FALLBACK_IFACE_COLORS = ["#2563EB", "#10B981", "#22D3EE", "#F59E0B", "#F43F5E"];
 
 export function getInterfaceColor(index: number, type?: NetworkInterfaceType, used?: Set<string>): string {
   const byType: Record<NetworkInterfaceType, string> = {
-    ethernet: "#6366F1",
+    ethernet: "#2563EB",
     wifi: "#22D3EE",
     usb: "#10B981",
     other: "#F59E0B",
@@ -1972,7 +1972,7 @@ export function Expanded({ task, p, l }: { task: DownloadTask; p: Props; l: (typ
                             />
                             <div className="relative w-full h-1.5 rounded-full bg-[var(--fl-stroke-strong)] pointer-events-none">
                               <div
-                                className="absolute inset-y-0 start-0 rounded-full bg-[#6366F1] group-hover:bg-[var(--fl-accent-hover)] transition-colors duration-150"
+                                className="absolute inset-y-0 start-0 rounded-full bg-[#2563EB] group-hover:bg-[var(--fl-accent-hover)] transition-colors duration-150"
                                 style={{
                                   width:
                                     ratio >= 1
@@ -1983,7 +1983,7 @@ export function Expanded({ task, p, l }: { task: DownloadTask; p: Props; l: (typ
                             </div>
                             <div
                               aria-hidden="true"
-                              className="pointer-events-none absolute top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-[#6366F1] group-hover:bg-[var(--fl-accent-hover)] transition-[transform,background-color] duration-150 ease-out group-hover:scale-110 group-active:scale-95 peer-focus-visible:ring-2 peer-focus-visible:ring-[#6366F1]"
+                              className="pointer-events-none absolute top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-[#2563EB] group-hover:bg-[var(--fl-accent-hover)] transition-[transform,background-color] duration-150 ease-out group-hover:scale-110 group-active:scale-95 peer-focus-visible:ring-2 peer-focus-visible:ring-[#2563EB]"
                               style={{
                                 insetInlineStart: `calc(${pctStr}% - ${thumbOffsetPx}px)`,
                               }}
@@ -2179,7 +2179,7 @@ export function Expanded({ task, p, l }: { task: DownloadTask; p: Props; l: (typ
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.18 }}
                 onClick={() => setSpeedModalOpen(false)}
-                className="fixed inset-0 z-[70] flex items-center justify-center bg-black/35 backdrop-blur-[1.5px] p-4"
+                className="fixed inset-0 z-[70] flex items-center justify-center bg-black/55 p-4"
               >
                 <motion.div
                   key="task-speed-modal-card"

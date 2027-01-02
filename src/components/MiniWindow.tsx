@@ -1276,7 +1276,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
     // 1. Failed / Error: badgeBg="#EF4444", ringStroke="#EF4444", 100%
     // 2. Start:          badgeBg="#06B6D4", ringStroke="#06B6D4", 100%
     // 3. Most recent lastStateChangedAt among Downloading / Paused / Completed:
-    //    - Downloading:  badgeBg="#6366F1", ringStroke="#6366F1", aggregate active %
+    //    - Downloading:  badgeBg="#2563EB", ringStroke="#2563EB", aggregate active %
     //    - Paused:       badgeBg="#F59E0B", ringStroke="#F59E0B", paused tab %
     //    - Completed:    badgeBg="#10B981", ringStroke="#10B981", 100%
     // 4. Idle fallback:  badgeBg="#1E293B", neutral track at 0%
@@ -1327,8 +1327,8 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
           null;
 
     let ringPct = 0;
-    let ringStroke = "#6366F1";
-    let badgeBg = "#1E293B";
+    let ringStroke = "#2563EB";
+    let badgeBg = "#1A1B23";
 
     if (tabCounts.error > 0) {
       ringPct = 100;
@@ -1356,8 +1356,8 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
             ? Math.min(100, Math.round((activeDownloadedBytes / activeTotalBytes) * 100))
             : 0;
         ringPct = Math.max(activeAggregatePct, 2);
-        ringStroke = "#6366F1";
-        badgeBg = "#6366F1";
+        ringStroke = "#2563EB";
+        badgeBg = "#2563EB";
       } else if (priorityCategory === "paused") {
         const pausedTask = priorityTab.stage === "progress" ? priorityTab.task : null;
         const pausedPct =
@@ -1423,7 +1423,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
           <div
             role="tooltip"
             dir={isAr ? "rtl" : "ltr"}
-            className="pointer-events-none opacity-0 group-hover:opacity-100 group-active:opacity-0 transition-opacity duration-150 absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+6px)] z-30 px-2 py-0.5 rounded-full border border-[#E2E8F0] dark:border-[#27272A] bg-[#FFFFFF] dark:bg-[#18181B] text-[#0F172A] dark:text-[#F4F4F5] text-[10.5px] leading-[1.25] font-medium whitespace-nowrap shadow-md"
+            className="pointer-events-none opacity-0 group-hover:opacity-100 group-active:opacity-0 transition-opacity duration-150 absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+6px)] z-30 px-2 py-0.5 rounded-full border border-[#E2E8F0] dark:border-[#46464E] bg-[#FFFFFF] dark:bg-[#1A1B23] text-[#0F172A] dark:text-[#E3E1EC] text-[10.5px] leading-[1.25] font-medium whitespace-nowrap shadow-md"
           >
             {tooltipLabel}
           </div>
@@ -1749,7 +1749,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
           onPointerDown={handleHeaderPointerDown}
           className={`shrink-0 flex items-center justify-between gap-2 px-3.5 py-2.5 ${
             hasProtrudingTabs
-              ? "bg-[#FFFFFF] dark:bg-[#18181B]"
+              ? "bg-[#FFFFFF] dark:bg-[#1A1B23]"
               : "bg-[var(--fl-card)]"
           } border-b border-[var(--fl-stroke)] ${
             standalone ? "cursor-grab active:cursor-grabbing" : ""
@@ -1922,7 +1922,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
             <div
               aria-hidden={!isSelectingTorrentFiles}
               inert={!isSelectingTorrentFiles}
-              className={`absolute inset-0 z-10 flex flex-col bg-[#FFFFFF] dark:bg-[#18181B] transition-transform duration-200 ease-out motion-reduce:transition-none ${
+              className={`absolute inset-0 z-10 flex flex-col bg-[#FFFFFF] dark:bg-[#1A1B23] transition-transform duration-200 ease-out motion-reduce:transition-none ${
                 isSelectingTorrentFiles
                   ? "translate-y-0 pointer-events-auto"
                   : "translate-y-full pointer-events-none"
@@ -2033,8 +2033,8 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
       : isComplete
       ? "bg-[#10B981]"
       : isConnecting || isActive
-      ? "bg-[#6366F1]"
-      : "bg-[#6366F1]";
+      ? "bg-[#2563EB]"
+      : "bg-[#2563EB]";
 
     const primaryTelemetry = isFailed
       ? isAr
@@ -2096,7 +2096,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
             role="dialog"
             aria-modal="true"
             aria-label={isAr ? "تأكيد إلغاء التنزيل" : "Confirm cancel download"}
-            className="absolute inset-0 z-20 p-2 flex items-center justify-center bg-[#FFFFFF] dark:bg-[#18181B]"
+            className="absolute inset-0 z-20 p-2 flex items-center justify-center bg-[#FFFFFF] dark:bg-[#1A1B23]"
           >
             <div className="w-full min-w-0 rounded-xl border border-[#EF4444]/45 bg-[var(--fl-card)] px-3 py-2 flex flex-col gap-1.5">
               <div className="flex items-start gap-2 min-w-0">
@@ -2154,7 +2154,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
             role="dialog"
             aria-modal="true"
             aria-label={isAr ? "حد السرعة للتنزيل" : "Download speed limit"}
-            className="absolute inset-0 z-20 p-2 flex items-center justify-center bg-[#FFFFFF] dark:bg-[#18181B]"
+            className="absolute inset-0 z-20 p-2 flex items-center justify-center bg-[#FFFFFF] dark:bg-[#1A1B23]"
           >
             <div className="w-full rounded-xl border border-[var(--fl-accent)]/45 bg-[var(--fl-card)] px-3 py-2 flex flex-col gap-1.5">
               <div className="flex items-center justify-between gap-2">
@@ -2286,7 +2286,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
           onPointerDown={handleHeaderPointerDown}
           className={`shrink-0 flex items-center justify-between gap-2 px-3.5 py-2.5 ${
             hasProtrudingTabs
-              ? "bg-[#FFFFFF] dark:bg-[#18181B]"
+              ? "bg-[#FFFFFF] dark:bg-[#1A1B23]"
               : "bg-[var(--fl-card)]"
           } border-b border-[var(--fl-stroke)] ${
             standalone ? "cursor-grab active:cursor-grabbing" : ""
@@ -2373,7 +2373,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
                         : isPaused || isQueued
                         ? "#F59E0B"
                         : isConnecting
-                        ? "#6366F1"
+                        ? "#2563EB"
                         : isComplete
                         ? "#10B981"
                         : "var(--fl-text)",
@@ -2385,7 +2385,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
                   </span>
                   <span
                     dir="ltr"
-                    className="text-[14.5px] font-bold font-mono-tabular text-slate-900 dark:text-[#F4F4F5]"
+                    className="text-[14.5px] font-bold font-mono-tabular text-slate-900 dark:text-[#E3E1EC]"
                   >
                     {pct}%
                   </span>
@@ -2397,7 +2397,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
                   aria-valuenow={pct}
                   aria-valuemin={0}
                   aria-valuemax={100}
-                  className="h-2.5 w-full rounded-full bg-slate-200 dark:bg-[#27272A] overflow-hidden"
+                  className="h-2.5 w-full rounded-full bg-slate-200 dark:bg-[#46464E] overflow-hidden"
                 >
                   <div
                     className={`h-full rounded-full transition-[width] duration-200 ease-out ${progressFillClass}`}
@@ -2569,7 +2569,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
           onPointerDown={handleHeaderPointerDown}
           className={`shrink-0 flex items-center justify-between gap-2 px-3.5 py-2.5 ${
             hasProtrudingTabs
-              ? "bg-[#FFFFFF] dark:bg-[#18181B]"
+              ? "bg-[#FFFFFF] dark:bg-[#1A1B23]"
               : "bg-[var(--fl-card)]"
           } border-b border-[var(--fl-stroke)] ${
             standalone ? "cursor-grab active:cursor-grabbing" : ""
@@ -2758,7 +2758,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
                 onAction({ type: "setTabFilter", filter: "all" });
               }}
               title={isAr ? `عرض الكل (${allTabs.length})` : `Show all (${allTabs.length})`}
-              className="fl-focus shrink-0 h-[28px] mb-0 px-2.5 rounded-t-xl border border-b-0 border-[#e2e8f0] dark:border-[#27272A] bg-[#eef2ff] dark:bg-[#6366F1]/14 hover:bg-[#ffffff] dark:hover:bg-[#18181B] text-[var(--fl-accent)] text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+              className="fl-focus shrink-0 h-[28px] mb-0 px-2.5 rounded-t-xl border border-b-0 border-[#e2e8f0] dark:border-[#46464E] bg-[#DCE9FF] dark:bg-[#2563EB]/14 hover:bg-[#ffffff] dark:hover:bg-[#1A1B23] text-[var(--fl-accent)] text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
             >
               <span>{isAr ? `الكل (${allTabs.length})` : `All (${allTabs.length})`}</span>
             </button>
@@ -2777,8 +2777,8 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
 
             let shortStatus = "";
             let statusClass = selected
-              ? "text-[#6366F1] font-semibold"
-              : "text-[#6366F1]/90 font-semibold";
+              ? "text-[#2563EB] font-semibold"
+              : "text-[#2563EB]/90 font-semibold";
 
             if (tab.stage === "start") {
               shortStatus = isAr ? "بدء" : "Start";
@@ -2838,8 +2838,8 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
                 }}
                 className={`fl-focus group relative flex items-center gap-1 flex-1 min-w-0 max-w-[196px] px-2 rounded-t-xl border border-b-0 cursor-pointer transition-colors ${
                   selected
-                    ? "h-[31px] -mb-[1px] z-20 bg-[#FFFFFF] dark:bg-[#18181B] border-[#e2e8f0] dark:border-[#27272A] text-[#0f172a] dark:text-[#F4F4F5]"
-                    : "h-[28px] mb-0 z-10 bg-[#eef2f6] dark:bg-[#111113] border-[#e2e8f0] dark:border-[#27272A] text-[#475569] dark:text-[#A1A1AA] hover:text-[#0f172a] dark:hover:text-[#F4F4F5]"
+                    ? "h-[31px] -mb-[1px] z-20 bg-[#FFFFFF] dark:bg-[#1A1B23] border-[#e2e8f0] dark:border-[#46464E] text-[#0f172a] dark:text-[#E3E1EC]"
+                    : "h-[28px] mb-0 z-10 bg-[#eef2f6] dark:bg-[#0D0E15] border-[#e2e8f0] dark:border-[#46464E] text-[#475569] dark:text-[#C6C5CF] hover:text-[#0f172a] dark:hover:text-[#E3E1EC]"
                 }`}
               >
                 {tab.stage === "complete" ? (
@@ -2870,7 +2870,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
                   }}
                   title={isAr ? "إغلاق التبويب" : "Close tab"}
                   aria-label={isAr ? `إغلاق ${tabName}` : `Close ${tabName}`}
-                  className="fl-focus p-0.5 rounded hover:bg-[#e2e8f0] dark:hover:bg-[#27272A] text-[#475569] dark:text-[#A1A1AA] hover:text-[#0f172a] dark:hover:text-[#F4F4F5] shrink-0 cursor-pointer transition-colors"
+                  className="fl-focus p-0.5 rounded hover:bg-[#e2e8f0] dark:hover:bg-[#46464E] text-[#475569] dark:text-[#C6C5CF] hover:text-[#0f172a] dark:hover:text-[#E3E1EC] shrink-0 cursor-pointer transition-colors"
                 >
                   <X className="w-2.5 h-2.5" />
                 </button>
@@ -2903,8 +2903,8 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
             }
             className={`fl-focus shrink-0 w-[28px] h-[28px] rounded-t-xl border border-b-0 flex items-center justify-center cursor-pointer transition-colors ${
               overflowMenuOpen
-                ? "bg-[#ffffff] dark:bg-[#18181B] border-[#e2e8f0] dark:border-[#27272A] text-[var(--fl-accent)]"
-                : "bg-[#eef2f6] dark:bg-[#111113] border-[#e2e8f0] dark:border-[#27272A] text-[#475569] dark:text-[#A1A1AA] hover:text-[#0f172a] dark:hover:text-[#F4F4F5]"
+                ? "bg-[#ffffff] dark:bg-[#1A1B23] border-[#e2e8f0] dark:border-[#46464E] text-[var(--fl-accent)]"
+                : "bg-[#eef2f6] dark:bg-[#0D0E15] border-[#e2e8f0] dark:border-[#46464E] text-[#475569] dark:text-[#C6C5CF] hover:text-[#0f172a] dark:hover:text-[#E3E1EC]"
             }`}
           >
             <Layers className="w-3.5 h-3.5" />
@@ -2923,9 +2923,9 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
         ref={overflowMenuRef}
         role="listbox"
         aria-label={isAr ? "قائمة التنزيلات المفتوحة" : "Open downloads list"}
-        className="fl-mini-surface absolute top-[35px] end-3 z-30 w-[288px] max-w-[calc(100%-24px)] rounded-xl border border-[var(--fl-stroke-strong)] bg-[#ffffff] dark:bg-[#18181B] text-[#0f172a] dark:text-[#F4F4F5] shadow-sm overflow-hidden"
+        className="fl-mini-surface absolute top-[35px] end-3 z-30 w-[288px] max-w-[calc(100%-24px)] rounded-xl border border-[var(--fl-stroke-strong)] bg-[#ffffff] dark:bg-[#1A1B23] text-[#0f172a] dark:text-[#E3E1EC] shadow-sm overflow-hidden"
       >
-        <div className="px-3 py-2 border-b border-[var(--fl-stroke)] bg-[#f8fafc] dark:bg-[#111113] flex items-center justify-between gap-2">
+        <div className="px-3 py-2 border-b border-[var(--fl-stroke)] bg-[#f8fafc] dark:bg-[#0D0E15] flex items-center justify-between gap-2">
           <span className="text-[11px] font-semibold">
             {isAr
               ? `التنزيلات المفتوحة (${visibleTabs.length})`
@@ -2953,7 +2953,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
               : tab.task.category || classifyFileCategory(tabName || "");
 
             let statusText = "";
-            let statusCls = "text-[#6366F1] font-semibold";
+            let statusCls = "text-[#2563EB] font-semibold";
             if (tab.stage === "start") {
               statusText = isAr ? "بانتظار البدء" : "Waiting";
               statusCls = "text-[#06B6D4] font-semibold";
@@ -3009,8 +3009,8 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
                 }}
                 className={`fl-focus flex items-center gap-2 px-3 py-2 cursor-pointer transition-colors ${
                   selected
-                    ? "bg-[#eef2ff] dark:bg-[#6366F1]/14 text-[#0f172a] dark:text-[#F4F4F5]"
-                    : "bg-[#FFFFFF] dark:bg-[#18181B] hover:bg-[#f1f5f9] dark:hover:bg-[#1F1F23] text-[#0f172a] dark:text-[#F4F4F5]"
+                    ? "bg-[#DCE9FF] dark:bg-[#2563EB]/14 text-[#0f172a] dark:text-[#E3E1EC]"
+                    : "bg-[#FFFFFF] dark:bg-[#1A1B23] hover:bg-[#f1f5f9] dark:hover:bg-[#292931] text-[#0f172a] dark:text-[#E3E1EC]"
                 }`}
               >
                 {tab.stage === "complete" ? (
@@ -3089,7 +3089,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
         {renderOverflowPopover()}
         <div
           ref={containerRef}
-          className="fl-mini-surface relative z-10 w-full min-h-0 shrink rounded-2xl border border-[var(--fl-stroke-strong)] bg-[#FFFFFF] dark:bg-[#18181B] text-[var(--fl-text)] overflow-hidden flex flex-col justify-between"
+          className="fl-mini-surface relative z-10 w-full min-h-0 shrink rounded-2xl border border-[var(--fl-stroke-strong)] bg-[#FFFFFF] dark:bg-[#1A1B23] text-[var(--fl-text)] overflow-hidden flex flex-col justify-between"
         >
           {innerContent}
           <AnimatePresence>
@@ -3114,7 +3114,7 @@ export const MiniWindow: React.FC<MiniWindowProps> = ({
                   opacity: 0,
                   transition: { duration: 0.13, ease: "easeIn" },
                 }}
-                className="no-drag absolute inset-0 z-30 p-3 flex items-center justify-center bg-white/70 dark:bg-black/65 backdrop-blur-[2px]"
+                className="no-drag absolute inset-0 z-30 p-3 flex items-center justify-center bg-black/60"
               >
                 <motion.div
                   data-tauri-drag-region="false"

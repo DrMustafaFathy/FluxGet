@@ -613,6 +613,7 @@ export const SchedulerView: React.FC<SchedulerViewProps> = ({
   const [capKbps, setCapKbps] = useState("0");
   const [repeat, setRepeat] = useState<"once" | "daily" | "weekdays" | "custom">("daily");
   const [customDays, setCustomDays] = useState<number[]>([0, 1, 2, 3, 4, 5, 6]);
+  const [jobPostAction, setJobPostAction] = useState<PostDownloadAction>(postDownloadAction);
   const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
@@ -665,6 +666,7 @@ export const SchedulerView: React.FC<SchedulerViewProps> = ({
       bandwidthCapKbps: Math.max(0, parseInt(capKbps, 10) || 0),
       repeat,
       daysJson: repeat === "custom" ? JSON.stringify(customDays) : undefined,
+      postDownloadAction: jobPostAction,
       enabled: true,
       taskIdsJson: "[]",
     });
@@ -974,37 +976,34 @@ export const SchedulerView: React.FC<SchedulerViewProps> = ({
             )}
           </div>
 
-          {/* Post-Completion Action + Submit */}
-          <div className="pt-2 border-t border-[var(--fl-stroke)]/80 flex flex-wrap items-center justify-between gap-3 min-w-0">
-            {onChangePostDownloadAction ? (
-              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                <span className="text-[11px] font-medium text-[var(--fl-sub)] me-1">
-                  {locale === "ar" ? "عند انتهاء المهام:" : "On finish:"}
-                </span>
-                {postActions.map((act) => {
-                  const active = postDownloadAction === act.key;
-                  return (
-                    <button
-                      key={act.key}
-                      type="button"
-                      onClick={() => onChangePostDownloadAction(act.key)}
-                      className={`fl-focus inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border cursor-pointer transition-all duration-150 ease-out active:scale-[0.96] ${
-                        active
-                          ? "border-[var(--fl-accent)] bg-[var(--fl-accent-soft)] text-[var(--fl-accent)] font-semibold"
-                          : "border-[var(--fl-stroke)] bg-[var(--fl-bg)]/60 text-[var(--fl-sub)] hover:text-[var(--fl-text)] hover:bg-[var(--fl-card-hover)]"
-                      }`}
-                    >
-                      {act.icon}
-                      <span>{act.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <span className="text-[11px] text-[var(--fl-sub)]">
-                {locale === "ar" ? "0 KB/s = سرعة غير محدودة" : "0 KB/s = unlimited speed"}
+          {/* Per-Schedule Post-Completion Action + Submit */}
+          <div className="pt-2 border-t border-[var(--cp-outline-variant)]/60 flex flex-wrap items-center justify-between gap-3 min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span className="text-[11px] font-medium text-[var(--cp-on-surface-variant)] me-1">
+                {locale === "ar" ? "عند الانتهاء:" : "On finish:"}
               </span>
-            )}
+              {postActions.map((act) => {
+                const active = jobPostAction === act.key;
+                return (
+                  <button
+                    key={act.key}
+                    type="button"
+                    onClick={() => {
+                      setJobPostAction(act.key);
+                      if (onChangePostDownloadAction) void onChangePostDownloadAction;
+                    }}
+                    className={`fl-focus inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer transition-colors ${
+                      active
+                        ? "border border-[var(--cp-primary-container)] bg-[var(--cp-surface-high)] text-[var(--cp-on-surface)] font-semibold"
+                        : "bg-[var(--cp-surface-high)]/60 text-[var(--cp-on-surface-variant)] hover:text-[var(--cp-on-surface)] hover:bg-[var(--cp-surface-high)]"
+                    }`}
+                  >
+                    {act.icon}
+                    <span>{act.label}</span>
+                  </button>
+                );
+              })}
+            </div>
 
             <button
               type="submit"
@@ -1102,6 +1101,15 @@ export const SchedulerView: React.FC<SchedulerViewProps> = ({
                             </span>
                             <span>·</span>
                             <span className="truncate">{formatRepeatSummary(job)}</span>
+                            {job.postDownloadAction && job.postDownloadAction !== "none" && (
+                              <>
+                                <span>·</span>
+                                <span className="text-[var(--cp-primary)] font-medium">
+                                  {postActions.find((a) => a.key === job.postDownloadAction)?.label ??
+                                    job.postDownloadAction}
+                                </span>
+                              </>
+                            )}
                           </div>
                         </div>
                       </div>

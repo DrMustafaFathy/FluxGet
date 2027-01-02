@@ -544,6 +544,8 @@ declare global {
           done?: boolean;
           sha256?: string;
           error?: string;
+          sessionDownloadedBytes?: number;
+          checking?: boolean;
           interfaceStats?: InterfaceTrafficStat[];
         }) => void
       ) => () => void;

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -70,13 +70,14 @@ pub async fn start_bonded_torrent(
         disable_local_service_discovery: true,
         listen: None,
         fastresume: true,
-        opts: Some(ConnectionOptions {
+        connect: Some(ConnectionOptions {
             proxy_url: Some(proxy.proxy_url()),
             ..Default::default()
         }),
         ratelimits: LimitsConfig {
             download_bps: to_nonzero_bps(req.download_limit_kbps),
             upload_bps: to_nonzero_bps(req.upload_limit_kbps),
+            ..Default::default()
         },
         ..Default::default()
     };

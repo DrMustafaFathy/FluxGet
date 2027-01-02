@@ -105,18 +105,72 @@ export interface SparkSeries {
   speedBps?: number;
   downloadedBytes?: number;
   sharePct?: number;
+  online?: boolean;
 }
 
-const STABLE_NET_PALETTE = ["#2563EB", "#22D3EE", "#10B981", "#F59E0B", "#F43F5E", "#38BDF8"];
-const FALLBACK_IFACE_COLORS = ["#2563EB", "#10B981", "#22D3EE", "#F59E0B", "#F43F5E"];
+const STABLE_NET_PALETTE = [
+  "#2563EB", // Cobalt
+  "#10B981", // Emerald
+  "#0EA5E9", // Sky
+  "#F59E0B", // Amber
+  "#14B8A6", // Teal
+  "#EC4899", // Pink
+  "#84CC16", // Lime
+  "#F97316", // Orange
+];
+const FALLBACK_IFACE_COLORS = STABLE_NET_PALETTE;
+
+function normalizeNetworkColorKey(raw: string): string {
+  return (raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s*\([^)]*\)\s*$/g, "")
+    .replace(/wi-?fi/g, "wifi")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 /**
  * Deterministic color assigned to a network adapter by canonical key (name/IP)
- * so the exact same network keeps the exact same color across every chart, bar, and meter.
+ * so the exact same network keeps the exact same color across every chart, bar, card, and meter.
+ * Avoids error-red and legacy purple hues so healthy adapters never look like errors.
  */
-export function getStableNetworkColor(key: string, _type?: NetworkInterfaceType): string {
-  const norm = (key || "").trim().toLowerCase();
-  if (!norm) return STABLE_NET_PALETTE[0];
+export function getStableNetworkColor(key: string, type?: NetworkInterfaceType): string {
+  const norm = normalizeNetworkColorKey(key);
+  if (!norm) {
+    if (type === "wifi") return "#10B981";
+    if (type === "usb") return "#F59E0B";
+    return "#2563EB";
+  }
+
+  // Extract trailing adapter number (e.g. "ethernet 2" -> 2, "eth1" -> 1)
+  const numMatch = /(?:^|\D)(\d+)$/.exec(norm);
+  const num = numMatch ? Number(numMatch[1]) : 1;
+  const effectiveType: NetworkInterfaceType | undefined =
+    type ||
+    (/wifi|wlan|wireless|airport/.test(norm)
+      ? "wifi"
+      : /usb|rndis|tether/.test(norm)
+      ? "usb"
+      : /eth|lan|enp|eno|en\d/.test(norm)
+      ? "ethernet"
+      : undefined);
+
+  if (effectiveType === "ethernet") {
+    if (num <= 1) return "#2563EB"; // Cobalt
+    if (num === 2) return "#0EA5E9"; // Sky
+    if (num === 3) return "#14B8A6"; // Teal
+  }
+  if (effectiveType === "wifi") {
+    if (num <= 1) return "#10B981"; // Emerald
+    if (num === 2) return "#84CC16"; // Lime
+    if (num === 3) return "#14B8A6"; // Teal
+  }
+  if (effectiveType === "usb") {
+    if (num <= 1) return "#F59E0B"; // Amber
+    if (num === 2) return "#F97316"; // Orange
+  }
+
   let hash = 2166136261;
   for (let i = 0; i < norm.length; i++) {
     hash ^= norm.charCodeAt(i);
@@ -131,9 +185,9 @@ export function getInterfaceColor(index: number, type?: NetworkInterfaceType, us
   }
   const byType: Record<NetworkInterfaceType, string> = {
     ethernet: "#2563EB",
-    wifi: "#22D3EE",
-    usb: "#10B981",
-    other: "#F59E0B",
+    wifi: "#10B981",
+    usb: "#F59E0B",
+    other: "#0EA5E9",
   };
   const preferred = type ? byType[type] : FALLBACK_IFACE_COLORS[index % FALLBACK_IFACE_COLORS.length];
   if (!used || !used.has(preferred)) {
@@ -2112,6 +2166,12 @@ export function Expanded({ task, p, l }: { task: DownloadTask; p: Props; l: (typ
                   const ifaceHint = s.interfaceIp
                     ? ` · ${s.interfaceName ? `${s.interfaceName} (${s.interfaceIp})` : s.interfaceIp}`
                     : "";
+                  const segColor =
+                    s.state === "error"
+                      ? "#EF4444"
+                      : isMultiNetwork && (s.interfaceName || s.interfaceIp)
+                      ? getStableNetworkColor(s.interfaceName || s.interfaceIp || "")
+                      : color;
                   return (
                     <div
                       key={i}
@@ -2120,7 +2180,7 @@ export function Expanded({ task, p, l }: { task: DownloadTask; p: Props; l: (typ
                     >
                       <div
                         className="h-full transition-[width] duration-500"
-                        style={{ width: `${pct}%`, background: s.state === "error" ? "#EF4444" : color }}
+                        style={{ width: `${pct}%`, background: segColor }}
                       />
                     </div>
                   );

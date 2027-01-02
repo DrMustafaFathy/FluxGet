@@ -1,7 +1,7 @@
 use crate::state::{is_private_or_blocked_ip, NetworkInterfaceInfo};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -10,26 +10,87 @@ use tokio::sync::{watch, Semaphore};
 
 const MAX_CONCURRENT_TUNNELS: usize = 256;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const RELAY_BUF_SIZE: usize = 64 * 1024;
+const IDLE_ZERO_TICKS: usize = 3;
+
+fn canonical_iface_key(name: &str, iface_type: &str) -> String {
+    format!(
+        "{}:{}",
+        iface_type.trim().to_ascii_lowercase(),
+        name.trim().to_ascii_lowercase()
+    )
+}
 
 pub struct BondAdapterState {
-    pub ip: IpAddr,
+    pub uid: u64,
+    pub key: String,
+    ip: Mutex<IpAddr>,
     pub name: String,
     pub iface_type: String,
+    pub online: AtomicBool,
     pub active_peers: AtomicUsize,
     pub rx_bytes: AtomicU64,
     pub tx_bytes: AtomicU64,
-    pub limit_kbps: u64,
-    pub limiter_next: Mutex<Instant>,
+    pub limit_kbps: AtomicU64,
+    limiter_next: Mutex<Instant>,
+    consecutive_failures: AtomicUsize,
+    cooldown_until: Mutex<Option<Instant>>,
+    speed_ewma_bps: Mutex<f64>,
+    idle_ticks: AtomicUsize,
 }
 
 impl BondAdapterState {
+    fn current_ip(&self) -> IpAddr {
+        self.ip
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+    }
+
+    fn set_ip(&self, next_ip: IpAddr) {
+        if let Ok(mut g) = self.ip.lock() {
+            *g = next_ip;
+        }
+    }
+
+    fn is_in_cooldown(&self, now: Instant) -> bool {
+        self.cooldown_until
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .map(|until| until > now)
+            .unwrap_or(false)
+    }
+
+    fn mark_success(&self) {
+        self.consecutive_failures.store(0, Ordering::Relaxed);
+        if let Ok(mut g) = self.cooldown_until.lock() {
+            *g = None;
+        }
+    }
+
+    fn mark_failure(&self) {
+        let fails = self.consecutive_failures.fetch_add(1, Ordering::Relaxed) + 1;
+        let secs = (4u64.saturating_mul(1u64 << (fails.saturating_sub(1).min(3) as u32))).min(30);
+        if let Ok(mut g) = self.cooldown_until.lock() {
+            *g = Some(Instant::now() + Duration::from_secs(secs));
+        }
+    }
+
+    fn clear_cooldown(&self) {
+        self.consecutive_failures.store(0, Ordering::Relaxed);
+        if let Ok(mut g) = self.cooldown_until.lock() {
+            *g = None;
+        }
+    }
+
     fn reserve_rx_delay(&self, bytes: u64) -> Duration {
-        if self.limit_kbps == 0 || bytes == 0 {
+        let cap = self.limit_kbps.load(Ordering::Relaxed);
+        if cap == 0 || bytes == 0 {
             return Duration::ZERO;
         }
-        let bps = (self.limit_kbps as f64) * 1024.0;
+        let bps = (cap as f64) * 1024.0;
         let step = Duration::from_secs_f64((bytes as f64) / bps);
         if let Ok(mut guard) = self.limiter_next.lock() {
             let now = Instant::now();
@@ -44,7 +105,9 @@ impl BondAdapterState {
 
 pub struct Socks5BondProxy {
     pub listen_addr: SocketAddr,
-    pub adapters: Arc<Vec<Arc<BondAdapterState>>>,
+    pub adapters: Arc<Mutex<Vec<Arc<BondAdapterState>>>>,
+    allowed_ips: HashSet<String>,
+    allowed_keys: HashSet<String>,
     rr_counter: Arc<AtomicUsize>,
     stop_tx: watch::Sender<bool>,
 }
@@ -55,18 +118,34 @@ impl Socks5BondProxy {
         limits_kbps: &HashMap<String, u64>,
     ) -> Result<Self, String> {
         let mut built: Vec<Arc<BondAdapterState>> = Vec::new();
+        let mut allowed_ips: HashSet<String> = HashSet::new();
+        let mut allowed_keys: HashSet<String> = HashSet::new();
+
+        let mut next_uid = 1u64;
         for info in ifaces {
             if let Ok(ip) = info.address.parse::<IpAddr>() {
+                let key = canonical_iface_key(&info.name, &info.iface_type);
+                allowed_ips.insert(info.address.clone());
+                allowed_keys.insert(key.clone());
                 let cap = limits_kbps.get(&info.address).copied().unwrap_or(0);
+                let uid = next_uid;
+                next_uid += 1;
                 built.push(Arc::new(BondAdapterState {
-                    ip,
+                    uid,
+                    key,
+                    ip: Mutex::new(ip),
                     name: info.name,
                     iface_type: info.iface_type,
+                    online: AtomicBool::new(true),
                     active_peers: AtomicUsize::new(0),
                     rx_bytes: AtomicU64::new(0),
                     tx_bytes: AtomicU64::new(0),
-                    limit_kbps: cap,
+                    limit_kbps: AtomicU64::new(cap),
                     limiter_next: Mutex::new(Instant::now()),
+                    consecutive_failures: AtomicUsize::new(0),
+                    cooldown_until: Mutex::new(None),
+                    speed_ewma_bps: Mutex::new(0.0),
+                    idle_ticks: AtomicUsize::new(0),
                 }));
             }
         }
@@ -82,7 +161,7 @@ impl Socks5BondProxy {
             .local_addr()
             .map_err(|e| format!("Failed reading proxy local addr: {}", e))?;
 
-        let adapters = Arc::new(built);
+        let adapters = Arc::new(Mutex::new(built));
         let rr_counter = Arc::new(AtomicUsize::new(0));
         let (stop_tx, mut stop_rx) = watch::channel(false);
         let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TUNNELS));
@@ -116,6 +195,8 @@ impl Socks5BondProxy {
         Ok(Self {
             listen_addr,
             adapters,
+            allowed_ips,
+            allowed_keys,
             rr_counter,
             stop_tx,
         })
@@ -129,29 +210,155 @@ impl Socks5BondProxy {
         let _ = self.stop_tx.send(true);
     }
 
+    /// Reconciles active bonded adapters against live OS interfaces so disconnects
+    /// immediately stop stalling new peers and reconnects (even with a renewed DHCP IP)
+    /// resume bonding cleanly without losing byte/usage counters.
+    pub fn sync_adapters(
+        &self,
+        live_ifaces: &[NetworkInterfaceInfo],
+        limits_kbps: &HashMap<String, u64>,
+    ) {
+        let Ok(mut guard) = self.adapters.lock() else {
+            return;
+        };
+
+        let mut seen_adapter_keys: HashSet<String> = HashSet::new();
+        let live_ips: HashSet<IpAddr> = live_ifaces
+            .iter()
+            .filter_map(|i| i.address.parse::<IpAddr>().ok())
+            .collect();
+
+        // First mark any adapter whose IP disappeared as offline.
+        for adapter in guard.iter() {
+            let cur_ip = adapter.current_ip();
+            if !live_ips.contains(&cur_ip) {
+                adapter.online.store(false, Ordering::Relaxed);
+            }
+        }
+
+        for info in live_ifaces {
+            let Ok(live_ip) = info.address.parse::<IpAddr>() else {
+                continue;
+            };
+            let key = canonical_iface_key(&info.name, &info.iface_type);
+            let allowed = self.allowed_ips.contains(&info.address) || self.allowed_keys.contains(&key);
+            if !allowed {
+                continue;
+            }
+            let cap = limits_kbps.get(&info.address).copied().unwrap_or(0);
+
+            // Match by exact IP first.
+            if let Some(existing) = guard.iter().find(|a| a.current_ip() == live_ip) {
+                let was_offline = !existing.online.swap(true, Ordering::Relaxed);
+                if was_offline {
+                    existing.clear_cooldown();
+                    existing.idle_ticks.store(0, Ordering::Relaxed);
+                }
+                existing.limit_kbps.store(cap, Ordering::Relaxed);
+                seen_adapter_keys.insert(existing.key.clone());
+                continue;
+            }
+
+            // Next match offline adapter with the same canonical (type, name) to handle DHCP renewals.
+            if let Some(existing) = guard.iter().find(|a| {
+                a.key == key
+                    && !a.online.load(Ordering::Relaxed)
+                    && !seen_adapter_keys.contains(&a.key)
+                    && a.current_ip().is_ipv4() == live_ip.is_ipv4()
+            }) {
+                existing.set_ip(live_ip);
+                existing.online.store(true, Ordering::Relaxed);
+                existing.clear_cooldown();
+                existing.idle_ticks.store(0, Ordering::Relaxed);
+                existing.limit_kbps.store(cap, Ordering::Relaxed);
+                seen_adapter_keys.insert(existing.key.clone());
+                continue;
+            }
+
+            // Otherwise register as a newly available bonded adapter (e.g. plugged in after start).
+            let uid = guard.iter().map(|a| a.uid).max().unwrap_or(0) + 1;
+            guard.push(Arc::new(BondAdapterState {
+                uid,
+                key: key.clone(),
+                ip: Mutex::new(live_ip),
+                name: info.name.clone(),
+                iface_type: info.iface_type.clone(),
+                online: AtomicBool::new(true),
+                active_peers: AtomicUsize::new(0),
+                rx_bytes: AtomicU64::new(0),
+                tx_bytes: AtomicU64::new(0),
+                limit_kbps: AtomicU64::new(cap),
+                limiter_next: Mutex::new(Instant::now()),
+                consecutive_failures: AtomicUsize::new(0),
+                cooldown_until: Mutex::new(None),
+                speed_ewma_bps: Mutex::new(0.0),
+                idle_ticks: AtomicUsize::new(0),
+            }));
+            seen_adapter_keys.insert(key);
+        }
+    }
+
     pub fn snapshot_stats(
         &self,
-        prev_bytes: &mut HashMap<IpAddr, u64>,
+        prev_bytes: &mut HashMap<String, u64>,
         elapsed_secs: f64,
         zero_speed: bool,
     ) -> Vec<serde_json::Value> {
-        let dt = elapsed_secs.max(0.1);
+        let dt = elapsed_secs.max(0.2);
+        let snapshot: Vec<Arc<BondAdapterState>> = self
+            .adapters
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+
         let mut total_rx: u64 = 0;
-        let mut rows: Vec<(IpAddr, String, String, u64, u64)> = Vec::new();
-        for adapter in self.adapters.iter() {
+        let mut rows: Vec<(IpAddr, String, String, bool, u64, u64)> = Vec::new();
+        for adapter in snapshot.iter() {
+            let ip = adapter.current_ip();
+            let online = adapter.online.load(Ordering::Relaxed);
             let rx = adapter.rx_bytes.load(Ordering::Relaxed);
-            let prev = prev_bytes.insert(adapter.ip, rx).unwrap_or(0);
+            let stat_key = adapter.uid.to_string();
+            let prev = prev_bytes.insert(stat_key, rx).unwrap_or(0);
             let delta = rx.saturating_sub(prev);
-            let speed_bps = if zero_speed {
+
+            let speed_bps = if zero_speed || !online {
+                if let Ok(mut e) = adapter.speed_ewma_bps.lock() {
+                    *e = 0.0;
+                }
+                adapter.idle_ticks.store(0, Ordering::Relaxed);
                 0
             } else {
-                ((delta as f64) / dt).round() as u64
+                let inst = (delta as f64) / dt;
+                let mut ewma_val = 0.0;
+                if let Ok(mut e) = adapter.speed_ewma_bps.lock() {
+                    if inst > 0.0 {
+                        adapter.idle_ticks.store(0, Ordering::Relaxed);
+                        if *e <= 1.0 {
+                            *e = inst;
+                        } else if inst > *e {
+                            *e = (*e) * 0.35 + inst * 0.65;
+                        } else {
+                            *e = (*e) * 0.55 + inst * 0.45;
+                        }
+                    } else {
+                        let idle = adapter.idle_ticks.fetch_add(1, Ordering::Relaxed) + 1;
+                        if idle >= IDLE_ZERO_TICKS {
+                            *e = 0.0;
+                        } else {
+                            *e = (*e) * 0.55;
+                        }
+                    }
+                    ewma_val = *e;
+                }
+                ewma_val.round().max(0.0) as u64
             };
+
             total_rx = total_rx.saturating_add(rx);
             rows.push((
-                adapter.ip,
+                ip,
                 adapter.name.clone(),
                 adapter.iface_type.clone(),
+                online,
                 rx,
                 speed_bps,
             ));
@@ -159,7 +366,7 @@ impl Socks5BondProxy {
 
         let mut list: Vec<(u64, serde_json::Value)> = rows
             .into_iter()
-            .map(|(ip, name, itype, rx, speed_bps)| {
+            .map(|(ip, name, itype, online, rx, speed_bps)| {
                 let share_pct = if total_rx > 0 {
                     (((rx as f64) / (total_rx as f64)) * 1000.0).round() / 10.0
                 } else {
@@ -171,6 +378,7 @@ impl Socks5BondProxy {
                         "ip": ip.to_string(),
                         "name": name,
                         "type": itype,
+                        "online": online,
                         "speedBps": speed_bps,
                         "downloadedBytes": rx,
                         "sharePct": share_pct,
@@ -185,17 +393,17 @@ impl Socks5BondProxy {
     #[allow(dead_code)]
     pub fn total_rx_bytes(&self) -> u64 {
         self.adapters
-            .iter()
-            .map(|a| a.rx_bytes.load(Ordering::Relaxed))
-            .sum()
+            .lock()
+            .map(|g| g.iter().map(|a| a.rx_bytes.load(Ordering::Relaxed)).sum())
+            .unwrap_or(0)
     }
 
     #[allow(dead_code)]
     pub fn total_active_peers(&self) -> usize {
         self.adapters
-            .iter()
-            .map(|a| a.active_peers.load(Ordering::Relaxed))
-            .sum()
+            .lock()
+            .map(|g| g.iter().map(|a| a.active_peers.load(Ordering::Relaxed)).sum())
+            .unwrap_or(0)
     }
 }
 
@@ -229,24 +437,53 @@ fn order_adapters_for_target(
     adapters: &[Arc<BondAdapterState>],
     target_ip: IpAddr,
     rr: &AtomicUsize,
-) -> Vec<Arc<BondAdapterState>> {
+) -> Vec<(Arc<BondAdapterState>, IpAddr)> {
     if adapters.is_empty() {
         return Vec::new();
     }
     let want_v4 = target_ip.is_ipv4();
+    let now = Instant::now();
     let start_rr = rr.fetch_add(1, Ordering::Relaxed);
-    let mut ranked: Vec<(usize, usize, Arc<BondAdapterState>)> = adapters
+
+    let matching: Vec<(usize, Arc<BondAdapterState>, IpAddr)> = adapters
         .iter()
         .enumerate()
-        .filter(|(_, a)| a.ip.is_ipv4() == want_v4)
-        .map(|(idx, a)| {
-            let peers = a.active_peers.load(Ordering::Relaxed);
-            let tie = (idx + adapters.len() - (start_rr % adapters.len())) % adapters.len();
-            (peers, tie, a.clone())
+        .filter_map(|(idx, a)| {
+            let ip = a.current_ip();
+            if ip.is_ipv4() == want_v4 {
+                Some((idx, a.clone(), ip))
+            } else {
+                None
+            }
         })
         .collect();
-    ranked.sort_by_key(|(peers, tie, _)| (*peers, *tie));
-    ranked.into_iter().map(|(_, _, a)| a).collect()
+
+    if matching.is_empty() {
+        return Vec::new();
+    }
+
+    let len = matching.len();
+    let mut ranked: Vec<(u8, usize, usize, Arc<BondAdapterState>, IpAddr)> = matching
+        .into_iter()
+        .map(|(idx, a, ip)| {
+            let online = a.online.load(Ordering::Relaxed);
+            let in_cooldown = a.is_in_cooldown(now);
+            // Tier 0: online & healthy; Tier 1: online & cooling down; Tier 2: offline fallback.
+            let tier = if online && !in_cooldown {
+                0
+            } else if online {
+                1
+            } else {
+                2
+            };
+            let peers = a.active_peers.load(Ordering::Relaxed);
+            let tie = (idx + adapters.len() - (start_rr % len.max(1))) % adapters.len().max(1);
+            (tier, peers, tie, a, ip)
+        })
+        .collect();
+
+    ranked.sort_by_key(|(tier, peers, tie, _, _)| (*tier, *peers, *tie));
+    ranked.into_iter().map(|(_, _, _, a, ip)| (a, ip)).collect()
 }
 
 async fn connect_bound(target: SocketAddr, local_ip: IpAddr) -> Result<TcpStream, ()> {
@@ -265,7 +502,7 @@ async fn connect_bound(target: SocketAddr, local_ip: IpAddr) -> Result<TcpStream
 
 async fn handle_socks5_client(
     mut client: TcpStream,
-    adapters: Arc<Vec<Arc<BondAdapterState>>>,
+    adapters_mutex: Arc<Mutex<Vec<Arc<BondAdapterState>>>>,
     rr: Arc<AtomicUsize>,
 ) -> Result<(), ()> {
     let _ = client.set_nodelay(true);
@@ -354,14 +591,26 @@ async fn handle_socks5_client(
         }
     };
 
-    // 3. Pick compatible selected adapter with fewest active peers (with failover).
+    // Snapshot adapters without holding Mutex across await points.
+    let adapters_snapshot: Vec<Arc<BondAdapterState>> = adapters_mutex
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    // 3. Pick healthiest online adapter with fewest active peers (with fast failover).
     let mut connected: Option<(TcpStream, Arc<BondAdapterState>)> = None;
     'outer: for target in targets {
-        let candidates = order_adapters_for_target(&adapters, target.ip(), &rr);
-        for adapter in candidates {
-            if let Ok(stream) = connect_bound(target, adapter.ip).await {
-                connected = Some((stream, adapter));
-                break 'outer;
+        let candidates = order_adapters_for_target(&adapters_snapshot, target.ip(), &rr);
+        for (adapter, local_ip) in candidates {
+            match connect_bound(target, local_ip).await {
+                Ok(stream) => {
+                    adapter.mark_success();
+                    connected = Some((stream, adapter));
+                    break 'outer;
+                }
+                Err(_) => {
+                    adapter.mark_failure();
+                }
             }
         }
     }

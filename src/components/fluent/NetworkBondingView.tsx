@@ -471,17 +471,19 @@ export const NetworkBondingView: React.FC<NetworkBondingViewProps> = ({
                 {interfaces.map((iface) => {
                   const checked = selectedIps.includes(iface.address);
                   const liveSpeed = getLiveSpeedForIface(iface);
-                  const borderColor = checked
-                    ? iface.type === "ethernet" || iface.type === "usb"
-                      ? "border-[#10B981]"
-                      : "border-[var(--cp-primary-container)]"
-                    : "border-[var(--cp-outline-variant)]";
+                  const netColor = getStableNetworkColor(
+                    iface.name || iface.address,
+                    iface.type
+                  );
 
                   return (
                     <div
                       key={`${iface.id}-${iface.address}`}
                       onClick={() => toggleIp(iface.address)}
-                      className={`rounded-xl bg-[var(--cp-surface-lowest)] border ${borderColor} px-4 py-3 transition-colors cursor-pointer space-y-2.5`}
+                      className="rounded-xl bg-[var(--cp-surface-lowest)] border px-4 py-3 transition-colors cursor-pointer space-y-2.5"
+                      style={{
+                        borderColor: checked ? netColor : "var(--cp-outline-variant)",
+                      }}
                     >
                       <div className="flex items-center gap-3">
                         <div className="w-9 h-9 rounded-lg bg-[var(--cp-surface-high)] grid place-items-center shrink-0">
@@ -490,6 +492,10 @@ export const NetworkBondingView: React.FC<NetworkBondingViewProps> = ({
 
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: netColor }}
+                            />
                             <span className="text-[13.5px] font-semibold text-[var(--cp-on-surface)] truncate">
                               {iface.name}
                             </span>
@@ -503,11 +509,8 @@ export const NetworkBondingView: React.FC<NetworkBondingViewProps> = ({
                         </div>
 
                         <span
-                          className={`font-mono-tabular text-[12px] font-semibold shrink-0 ${
-                            iface.type === "ethernet" || iface.type === "usb"
-                              ? "text-[var(--cp-secondary)]"
-                              : "text-[var(--cp-primary)]"
-                          }`}
+                          className="font-mono-tabular text-[12px] font-semibold shrink-0"
+                          style={{ color: netColor }}
                         >
                           {liveSpeed > 0 ? formatSpeed(liveSpeed) : "0 KB/s"}
                         </span>
@@ -698,11 +701,15 @@ export const NetworkBondingView: React.FC<NetworkBondingViewProps> = ({
                     )?.speedBps ?? 0;
                   return (
                     <div key={net.id} className="space-y-1">
-                      <div className="flex items-center justify-between text-[12px]">
-                        <span className="text-[var(--cp-on-surface)] font-medium truncate">
-                          {net.name}
+                      <div className="flex items-center justify-between text-[12px] gap-2">
+                        <span className="inline-flex items-center gap-2 min-w-0 text-[var(--cp-on-surface)] font-medium">
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: barColor }}
+                          />
+                          <span className="truncate">{net.name}</span>
                         </span>
-                        <span className="font-mono-tabular text-[11.5px] text-[var(--cp-on-surface-variant)]">
+                        <span className="font-mono-tabular text-[11.5px] text-[var(--cp-on-surface-variant)] shrink-0">
                           {formatBytes(net.bytes)}
                           {live > 0 ? ` • ${formatSpeed(live)}` : ""}
                         </span>

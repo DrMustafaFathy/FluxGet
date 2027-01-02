@@ -678,7 +678,7 @@ export const InstallerApp: React.FC = () => {
                       </span>
                     )}
                     {isWebInstaller && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#6366F1]/12 text-[#6366F1] font-semibold">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#2563EB]/12 text-[#2563EB] dark:text-[#60A5FA] font-semibold">
                         <HardDriveDownload className="w-3 h-3" />
                         <span>
                           {inspect.isEvergreen ? t.evergreenBadge : t.webInstallerBadge} · 8x
@@ -723,7 +723,7 @@ export const InstallerApp: React.FC = () => {
                         type="checkbox"
                         checked={desktopShortcut}
                         onChange={(e) => setDesktopShortcut(e.target.checked)}
-                        className="w-4 h-4 accent-[#6366F1] rounded cursor-pointer"
+                        className="w-4 h-4 accent-[#2563EB] rounded cursor-pointer"
                       />
                       <span className="truncate">{t.desktopShortcut}</span>
                     </label>
@@ -732,7 +732,7 @@ export const InstallerApp: React.FC = () => {
                         type="checkbox"
                         checked={startMenuShortcut}
                         onChange={(e) => setStartMenuShortcut(e.target.checked)}
-                        className="w-4 h-4 accent-[#6366F1] rounded cursor-pointer"
+                        className="w-4 h-4 accent-[#2563EB] rounded cursor-pointer"
                       />
                       <span className="truncate">{t.startMenuShortcut}</span>
                     </label>
@@ -753,7 +753,7 @@ export const InstallerApp: React.FC = () => {
                           }}
                           className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
                             appLang === "ar"
-                              ? "bg-[#6366F1] text-white shadow-xs"
+                              ? "bg-[#2563EB] text-white shadow-xs"
                               : "text-[var(--fl-sub)] hover:text-[var(--fl-text)]"
                           }`}
                         >
@@ -767,7 +767,7 @@ export const InstallerApp: React.FC = () => {
                           }}
                           className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
                             appLang === "en"
-                              ? "bg-[#6366F1] text-white shadow-xs"
+                              ? "bg-[#2563EB] text-white shadow-xs"
                               : "text-[var(--fl-sub)] hover:text-[var(--fl-text)]"
                           }`}
                         >
@@ -887,7 +887,7 @@ export const InstallerApp: React.FC = () => {
               <div className="h-3 w-full rounded-full fl-recessed border border-[var(--fl-stroke)] overflow-hidden relative">
                 <div
                   className={`h-full rounded-full transition-all duration-300 ${
-                    isUninstall ? "bg-[#F43F5E]" : "bg-[#6366F1]"
+                    isUninstall ? "bg-[#F43F5E]" : "bg-[#2563EB]"
                   }`}
                   style={{ width: `${Math.max(4, pct)}%` }}
                 />

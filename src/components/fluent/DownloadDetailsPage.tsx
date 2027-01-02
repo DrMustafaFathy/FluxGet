@@ -144,7 +144,7 @@ export const DownloadDetailsPage: React.FC<DownloadDetailsPageProps> = ({
     [task.interfaceStatsJson]
   );
 
-  const chartSeries: BezierSeries[] = useMemo(() => {
+  const chartSeries: Array<BezierSeries & { online?: boolean }> = useMemo(() => {
     if (ifaceSeries && ifaceSeries.length > 0) {
       return ifaceSeries.slice(0, 4).map((s, idx) => ({
         id: s.id || `iface-${idx}`,
@@ -152,6 +152,7 @@ export const DownloadDetailsPage: React.FC<DownloadDetailsPageProps> = ({
         color: s.color || getStableNetworkColor(s.name || s.id, s.type),
         data: s.data && s.data.length > 0 ? s.data : [0],
         speedBps: s.speedBps ?? s.data?.[s.data.length - 1] ?? 0,
+        online: s.online,
       }));
     }
     return [
@@ -161,9 +162,19 @@ export const DownloadDetailsPage: React.FC<DownloadDetailsPageProps> = ({
         color: "var(--cp-series-primary)",
         data: speedHistory && speedHistory.length > 0 ? speedHistory : [0],
         speedBps: task.speedBps,
+        online: true,
       },
     ];
   }, [ifaceSeries, speedHistory, task.speedBps, isAr]);
+
+  const effectiveSpeedBps = useMemo(() => {
+    if (!isDownloading) return 0;
+    const ifaceSum = ifaceStats.reduce(
+      (sum, item) => sum + Math.max(0, Number(item.speedBps) || 0),
+      0
+    );
+    return Math.max(Math.max(0, Number(task.speedBps) || 0), ifaceSum);
+  }, [isDownloading, ifaceStats, task.speedBps]);
 
   const { avgTotalBps, peakTotalBps } = useMemo(() => {
     const seriesToMeasure =
@@ -172,12 +183,12 @@ export const DownloadDetailsPage: React.FC<DownloadDetailsPageProps> = ({
         : chartSeries.flatMap((s) => s.data);
     const nonZero = seriesToMeasure.filter((v) => Number.isFinite(v) && v > 0);
     if (nonZero.length === 0) {
-      return { avgTotalBps: task.speedBps || 0, peakTotalBps: task.speedBps || 0 };
+      return { avgTotalBps: effectiveSpeedBps, peakTotalBps: effectiveSpeedBps };
     }
     const peak = Math.max(...nonZero);
     const avg = nonZero.reduce((sum, v) => sum + v, 0) / nonZero.length;
     return { avgTotalBps: avg, peakTotalBps: peak };
-  }, [speedHistory, chartSeries, task.speedBps]);
+  }, [speedHistory, chartSeries, effectiveSpeedBps]);
 
   const elapsedSeconds = useMemo(() => {
     const refEnd = isComplete ? task.lastTryAt || Date.now() : Date.now();
@@ -317,7 +328,11 @@ export const DownloadDetailsPage: React.FC<DownloadDetailsPageProps> = ({
                   {isComplete
                     ? `${isAr ? "اكتمل" : "Completed"} ${formatLastTry(task.lastTryAt, locale)}`
                     : isDownloading
-                    ? `${formatSpeed(task.speedBps)} • ${formatEta(task.etaSeconds)} ${isAr ? "متبقي" : "left"}`
+                    ? `${effectiveSpeedBps > 0 ? formatSpeed(effectiveSpeedBps) : "0 KB/s"}${
+                        task.etaSeconds > 0
+                          ? ` • ${formatEta(task.etaSeconds)} ${isAr ? "متبقي" : "left"}`
+                          : ""
+                      }`
                     : isFailed
                     ? task.errorMessage || (isAr ? "فشل التحميل" : "Download failed")
                     : task.status === "queued"
@@ -416,7 +431,8 @@ export const DownloadDetailsPage: React.FC<DownloadDetailsPageProps> = ({
             </div>
             <div
               dir="ltr"
-              className="cp-input rounded-xl px-3 py-2.5 font-mono-tabular text-[11.5px] break-all select-text max-h-24 overflow-y-auto"
+              title={task.url || undefined}
+              className="cp-input rounded-xl px-3 py-2 font-mono-tabular text-[11.5px] whitespace-nowrap overflow-hidden text-ellipsis select-text"
             >
               {task.url || "—"}
             </div>
@@ -456,10 +472,12 @@ export const DownloadDetailsPage: React.FC<DownloadDetailsPageProps> = ({
           <div className="cp-group rounded-2xl p-4 space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-[14px] font-semibold text-[var(--cp-on-surface)]">
-                {isAr ? "الاتصالات" : "Connections"}
+                {task.isTorrent ? (isAr ? "الأقران المتصلون" : "Connected Peers") : isAr ? "الاتصالات" : "Connections"}
               </h3>
               <span className="font-mono-tabular text-[12px] font-semibold text-[var(--cp-primary)]">
-                {activeSegmentsCount} / {totalSegmentsCount}
+                {task.isTorrent
+                  ? `${task.peersCount || 0}`
+                  : `${activeSegmentsCount} / ${totalSegmentsCount}`}
               </span>
             </div>
             <div className="h-2 rounded-full bg-[var(--cp-surface-high)] overflow-hidden">
@@ -467,7 +485,11 @@ export const DownloadDetailsPage: React.FC<DownloadDetailsPageProps> = ({
                 className="h-full rounded-full bg-[var(--cp-primary-container)]"
                 style={{
                   width: `${
-                    totalSegmentsCount > 0
+                    task.isTorrent
+                      ? (task.peersCount || 0) > 0
+                        ? Math.min(100, Math.max(8, ((task.peersCount || 0) / 50) * 100))
+                        : 0
+                      : totalSegmentsCount > 0
                       ? Math.min(100, (activeSegmentsCount / totalSegmentsCount) * 100)
                       : 0
                   }%`,
@@ -557,21 +579,33 @@ export const DownloadDetailsPage: React.FC<DownloadDetailsPageProps> = ({
 
             {/* Legend */}
             <div className="flex items-center gap-4 flex-wrap text-[12px]">
-              {chartSeries.map((s) => (
-                <div key={s.id} className="inline-flex items-center gap-2">
-                  <span
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: s.color }}
-                  />
-                  <span className="text-[var(--cp-on-surface)] font-medium">{s.name}</span>
-                  <span
-                    className="font-mono-tabular text-[11.5px]"
-                    style={{ color: s.color }}
+              {chartSeries.map((s) => {
+                const isOffline = s.online === false;
+                return (
+                  <div
+                    key={s.id}
+                    className={`inline-flex items-center gap-2 ${isOffline ? "opacity-60" : ""}`}
                   >
-                    {s.speedBps && s.speedBps > 0 ? formatSpeed(s.speedBps) : "0 KB/s"}
-                  </span>
-                </div>
-              ))}
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: s.color }}
+                    />
+                    <span className="text-[var(--cp-on-surface)] font-medium">{s.name}</span>
+                    {isOffline ? (
+                      <span className="text-[11px] font-medium text-amber-500">
+                        {isAr ? "منقطع" : "Offline"}
+                      </span>
+                    ) : (
+                      <span
+                        className="font-mono-tabular text-[11.5px]"
+                        style={{ color: s.color }}
+                      >
+                        {s.speedBps && s.speedBps > 0 ? formatSpeed(s.speedBps) : "0 KB/s"}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
             </div>
 
             <SmoothTelemetryChart series={chartSeries} height={200} />
@@ -588,10 +622,18 @@ export const DownloadDetailsPage: React.FC<DownloadDetailsPageProps> = ({
               </div>
               <div>
                 <div className="text-[11px] text-[var(--cp-on-surface-variant)]">
-                  {isAr ? "الأجزاء النشطة" : "Active Segments"}
+                  {task.isTorrent
+                    ? isAr
+                      ? "الأقران النشطون"
+                      : "Active Peers"
+                    : isAr
+                    ? "الأجزاء النشطة"
+                    : "Active Segments"}
                 </div>
                 <div className="font-mono-tabular text-[13px] font-semibold text-[var(--cp-on-surface)] mt-0.5">
-                  {activeSegmentsCount} / {totalSegmentsCount}
+                  {task.isTorrent
+                    ? `${task.peersCount || 0}`
+                    : `${activeSegmentsCount} / ${totalSegmentsCount}`}
                 </div>
               </div>
               <div>

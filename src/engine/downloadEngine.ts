@@ -945,17 +945,27 @@ function runElectronTorrentTracker(task: DownloadTask, fallbackNet: NetworkTarge
     const total = ev.totalBytes > 0 ? ev.totalBytes : latest.totalBytes;
     const rawDl = Math.max(0, ev.downloadedBytes || 0);
     const prevDl = Math.max(0, latest.downloadedBytes || 0);
+    const ifaceSumSpeed =
+      ev.interfaceStats && ev.interfaceStats.length > 0
+        ? ev.interfaceStats.reduce((sum, s) => sum + Math.max(0, Number(s.speedBps) || 0), 0)
+        : 0;
+    const effectiveSpeedBps = Math.max(Math.max(0, Number(ev.speedBps) || 0), ifaceSumSpeed);
     const looksLikeFullFileFlash =
       total > 0 &&
       rawDl >= total &&
       prevDl < total * 0.9 &&
-      ev.speedBps === 0 &&
+      effectiveSpeedBps === 0 &&
       (ev.sessionDownloadedBytes ?? 0) === 0;
-    const clampedDl = looksLikeFullFileFlash
-      ? prevDl
-      : total > 0
-      ? Math.min(total, rawDl)
-      : rawDl;
+    const looksLikeZeroResumeDip =
+      rawDl < prevDl &&
+      effectiveSpeedBps === 0 &&
+      (ev.sessionDownloadedBytes ?? 0) === 0;
+    const clampedDl =
+      looksLikeFullFileFlash || looksLikeZeroResumeDip
+        ? prevDl
+        : total > 0
+        ? Math.min(total, rawDl)
+        : rawDl;
 
     recordTorrentSessionUsage(ev.sessionDownloadedBytes, ev.interfaceStats);
 
@@ -963,16 +973,16 @@ function runElectronTorrentTracker(task: DownloadTask, fallbackNet: NetworkTarge
     const segs = buildInitialSegments(total, latest.connections, ratio);
     const remaining = Math.max(0, total - clampedDl);
     const stableEta =
-      typeof ev.etaSeconds === "number"
+      effectiveSpeedBps > 0 && remaining > 0
+        ? Math.ceil(remaining / effectiveSpeedBps)
+        : typeof ev.etaSeconds === "number" && ev.etaSeconds > 0
         ? ev.etaSeconds
-        : ev.speedBps > 0
-        ? Math.ceil(remaining / ev.speedBps)
         : 0;
     await realmDb.upsert("DownloadTask", {
       ...latest,
       totalBytes: total,
       downloadedBytes: clampedDl,
-      speedBps: ev.speedBps,
+      speedBps: effectiveSpeedBps,
       peersCount: ev.peersCount,
       seedsCount: ev.seedsCount ?? latest.seedsCount ?? 0,
       uploadSpeedBps: ev.uploadSpeedBps ?? latest.uploadSpeedBps ?? 0,

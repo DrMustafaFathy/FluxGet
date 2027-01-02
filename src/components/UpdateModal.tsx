@@ -100,6 +100,9 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const checkSeqRef = useRef(0);
   const isOpenRef = useRef(isOpen);
   isOpenRef.current = isOpen;
+  const onStatusResolvedRef = useRef(onStatusResolved);
+  onStatusResolvedRef.current = onStatusResolved;
+  const wasOpenRef = useRef(false);
 
   const isUpdateRunning =
     updateState.stage === "downloading" ||
@@ -120,22 +123,23 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       if (!isOpenRef.current || checkSeqRef.current !== seq) return;
       setResult(res);
       if (res.ok) {
-        onStatusResolved?.(res.hasUpdate, res.latestVersion);
+        onStatusResolvedRef.current?.(res.hasUpdate, res.latestVersion);
       }
     } finally {
       if (checkSeqRef.current === seq) {
         setChecking(false);
       }
     }
-  }, [onStatusResolved]);
+  }, []);
 
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && !wasOpenRef.current) {
       void runCheck();
-    } else {
+    } else if (!isOpen && wasOpenRef.current) {
       checkSeqRef.current += 1;
       setChecking(false);
     }
+    wasOpenRef.current = isOpen;
   }, [isOpen, runCheck]);
 
   useEffect(() => {
@@ -277,9 +281,15 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               )}
 
               {/* Card 2: Status Banner */}
-              {checking ? (
-                <div className="py-8 flex flex-col items-center justify-center gap-2.5 text-[12.5px] text-[var(--fl-sub)] rounded-2xl border border-[var(--fl-stroke)] bg-[var(--fl-card)]/60">
-                  <Loader2 className="w-6 h-6 animate-spin text-[#2563EB]" />
+              <div className="min-h-[88px] flex flex-col justify-center">
+              {checking && !result ? (
+                <div className="min-h-[88px] px-4 py-5 flex flex-col items-center justify-center gap-2 text-[12.5px] text-[var(--fl-sub)] rounded-2xl border border-[var(--fl-stroke)] bg-[var(--fl-card)]/60">
+                  <Loader2 className="w-5 h-5 animate-spin text-[#2563EB]" />
+                  <span>{t.checking}</span>
+                </div>
+              ) : checking && result ? (
+                <div className="min-h-[88px] px-4 py-3.5 rounded-2xl border border-[var(--fl-stroke)] bg-[var(--fl-card)] flex items-center justify-center gap-2.5 text-[12.5px] text-[var(--fl-sub)] transition-opacity duration-200">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#2563EB] shrink-0" />
                   <span>{t.checking}</span>
                 </div>
               ) : result && !result.ok ? (
@@ -361,6 +371,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                   </div>
                 </div>
               )}
+              </div>
             </div>
 
             {/* Footer */}

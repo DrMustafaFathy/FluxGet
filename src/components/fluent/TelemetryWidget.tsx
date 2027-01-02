@@ -303,7 +303,11 @@ export function TelemetryWidget({
                       return (
                         <div key={net.id} className="space-y-0.5">
                           <div className="flex items-center justify-between gap-1.5 text-[10.5px] tabular-nums">
-                            <span className="inline-flex items-center gap-1 min-w-0 text-[var(--fl-text)]">
+                            <span className="inline-flex items-center gap-1.5 min-w-0 text-[var(--fl-text)]">
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: color }}
+                              />
                               <UsageNetIcon type={net.type} />
                               <span
                                 className="truncate"

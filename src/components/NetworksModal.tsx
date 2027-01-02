@@ -24,6 +24,7 @@ import {
 } from "../engine/downloadEngine";
 import { AppSettings, Locale, NetworkInterfaceInfo, NetworkInterfaceType } from "../types/app";
 import { InfoHint } from "./InfoHint";
+import { getStableNetworkColor } from "./fluent/FluentTransfers";
 
 interface NetworksModalProps {
   locale: Locale;
@@ -381,9 +382,14 @@ export const NetworksModal: React.FC<NetworksModalProps> = ({
                         }}
                         className={`fl-focus flex items-center gap-3 p-3 rounded-xl border transition-colors cursor-pointer ${
                           checked
-                            ? "border-[var(--fl-accent)]/50 bg-[var(--fl-accent-soft)]"
+                            ? "bg-[var(--fl-accent-soft)]"
                             : "border-[var(--fl-stroke)] bg-[var(--fl-card)]/70 hover:bg-[var(--fl-card)]"
                         }`}
+                        style={
+                          checked
+                            ? { borderColor: getStableNetworkColor(iface.name || iface.address, iface.type) }
+                            : undefined
+                        }
                       >
                         <div className="w-9 h-9 rounded-lg bg-[var(--fl-bg)] border border-[var(--fl-stroke)] grid place-items-center shrink-0">
                           <AdapterIcon type={iface.type} />
@@ -391,6 +397,15 @@ export const NetworksModal: React.FC<NetworksModalProps> = ({
 
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{
+                                backgroundColor: getStableNetworkColor(
+                                  iface.name || iface.address,
+                                  iface.type
+                                ),
+                              }}
+                            />
                             <span className="text-xs font-semibold text-[var(--fl-text)] truncate" dir="auto">
                               {iface.name}
                             </span>

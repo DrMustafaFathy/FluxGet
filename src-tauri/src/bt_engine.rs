@@ -1,13 +1,11 @@
-use crate::downloader::SpeedEtaWindow;
 use crate::socks5_bond::Socks5BondProxy;
-use crate::state::{AppState, NetworkInterfaceInfo, TorrentCtrl};
+use crate::state::{get_active_network_interfaces, AppState, NetworkInterfaceInfo, TorrentCtrl};
 use librqbit::{
     limits::LimitsConfig, AddTorrent, AddTorrentOptions, ConnectionOptions, Session,
     SessionOptions,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU32;
@@ -42,6 +40,34 @@ fn sum_iface_downloaded_bytes(iface_stats: &[Value]) -> u64 {
         .iter()
         .filter_map(|v| v.get("downloadedBytes").and_then(|n| n.as_u64()))
         .sum()
+}
+
+fn sum_iface_speed_bps(iface_stats: &[Value]) -> u64 {
+    iface_stats
+        .iter()
+        .filter_map(|v| v.get("speedBps").and_then(|n| n.as_u64()))
+        .sum()
+}
+
+fn update_direct_ewma(prev: &mut f64, idle_ticks: &mut usize, inst: f64) -> u64 {
+    if inst > 0.0 {
+        *idle_ticks = 0;
+        if *prev <= 1.0 {
+            *prev = inst;
+        } else if inst > *prev {
+            *prev = (*prev) * 0.35 + inst * 0.65;
+        } else {
+            *prev = (*prev) * 0.55 + inst * 0.45;
+        }
+    } else {
+        *idle_ticks += 1;
+        if *idle_ticks >= 3 {
+            *prev = 0.0;
+        } else {
+            *prev = (*prev) * 0.55;
+        }
+    }
+    prev.round().max(0.0) as u64
 }
 
 pub async fn start_bonded_torrent(
@@ -172,6 +198,7 @@ pub async fn start_bonded_torrent(
                     "ip": i.address,
                     "name": i.name,
                     "type": i.iface_type,
+                    "online": true,
                 })
             })
             .collect()
@@ -184,14 +211,17 @@ pub async fn start_bonded_torrent(
     let app_c = app.clone();
     let state_c = state.clone();
     let proxy_c = proxy.clone();
+    let iface_limits_c = req.interface_limits_kbps.clone();
 
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(1));
-        let mut prev_iface_bytes: HashMap<IpAddr, u64> = HashMap::new();
+        let mut prev_iface_bytes: HashMap<String, u64> = HashMap::new();
         let mut prev_wire_rx_bytes: u64 = 0;
         let mut prev_uploaded_bytes: u64 = 0;
+        let mut direct_ewma_bps: f64 = 0.0;
+        let mut direct_idle_ticks: usize = 0;
         let mut last_tick = Instant::now();
-        let mut speed_win = SpeedEtaWindow::new();
+        let mut sync_tick_counter: u64 = 0;
         let mut stopped_by_user = false;
         let mut finished_ok = false;
         let mut err_msg: Option<String> = None;
@@ -206,6 +236,16 @@ pub async fn start_bonded_torrent(
                 _ = ticker.tick() => {
                     let elapsed = last_tick.elapsed().as_secs_f64().max(0.2);
                     last_tick = Instant::now();
+                    sync_tick_counter = sync_tick_counter.wrapping_add(1);
+
+                    // Every 3s, sync bonded SOCKS5 adapters against live OS interfaces so disconnects
+                    // stop stalling new peers and reconnects (even with renewed DHCP IPs) resume immediately.
+                    if let Some(ref p) = proxy_c {
+                        if sync_tick_counter % 3 == 0 {
+                            let live_ifaces = get_active_network_interfaces();
+                            p.sync_adapters(&live_ifaces, &iface_limits_c);
+                        }
+                    }
 
                     let stats_val = serde_json::to_value(handle.stats()).unwrap_or(Value::Null);
                     let dl_bytes = stats_val
@@ -284,15 +324,19 @@ pub async fn start_bonded_torrent(
                         Vec::new()
                     };
 
-                    // Always compute speeds directly from real wire byte deltas (never guessing unit of Speed.mbps).
-                    let cur_wire_rx_bytes = if proxy_c.is_some() {
-                        sum_iface_downloaded_bytes(&iface_stats)
+                    // Single source of truth for speed & wire bytes so Header, Mini Window,
+                    // Telemetry Widget, Network Bonding, and Chart Legend always agree.
+                    let (cur_wire_rx_bytes, speed_bps) = if proxy_c.is_some() {
+                        let total_rx = sum_iface_downloaded_bytes(&iface_stats);
+                        let total_spd = sum_iface_speed_bps(&iface_stats);
+                        (total_rx, total_spd)
                     } else {
-                        fetched_bytes
+                        let delta_rx = fetched_bytes.saturating_sub(prev_wire_rx_bytes);
+                        let inst = (delta_rx as f64) / elapsed;
+                        let spd = update_direct_ewma(&mut direct_ewma_bps, &mut direct_idle_ticks, inst);
+                        (fetched_bytes, spd)
                     };
-                    let delta_rx = cur_wire_rx_bytes.saturating_sub(prev_wire_rx_bytes);
                     prev_wire_rx_bytes = prev_wire_rx_bytes.max(cur_wire_rx_bytes);
-                    let raw_speed_bps = ((delta_rx as f64) / elapsed).round().max(0.0) as u64;
 
                     let delta_ul = uploaded_bytes.saturating_sub(prev_uploaded_bytes);
                     prev_uploaded_bytes = prev_uploaded_bytes.max(uploaded_bytes);
@@ -300,7 +344,11 @@ pub async fn start_bonded_torrent(
 
                     let clamped_dl = if tot_bytes > 0 { dl_bytes.min(tot_bytes) } else { dl_bytes };
                     let remaining = tot_bytes.saturating_sub(clamped_dl);
-                    let (speed_bps, eta_seconds) = speed_win.push(raw_speed_bps, remaining, 0);
+                    let eta_seconds = if speed_bps > 0 && remaining > 0 {
+                        (remaining + speed_bps - 1) / speed_bps
+                    } else {
+                        0
+                    };
                     let share_ratio = if clamped_dl > 0 {
                         (uploaded_bytes as f64) / (clamped_dl as f64)
                     } else {

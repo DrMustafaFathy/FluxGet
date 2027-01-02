@@ -572,10 +572,16 @@ export default function App() {
           }
           const prevSeries = next[task._id] || [];
           next[task._id] = stats.map((st) => {
-            const existing = prevSeries.find((s) => s.id === st.ip);
+            const normName = (st.name || "").trim().toLowerCase();
+            const existing = prevSeries.find(
+              (s) =>
+                s.id === st.ip ||
+                (normName && s.name && s.name.trim().toLowerCase() === normName)
+            );
             const color = getStableNetworkColor(st.name || st.ip, st.type);
             const hist = existing ? [...existing.data] : [0];
-            const spd = task.status === "downloading" ? st.speedBps : 0;
+            const spd =
+              task.status === "downloading" && st.online !== false ? st.speedBps : 0;
             if (hist[hist.length - 1] !== spd || task.status === "downloading") {
               hist.push(spd);
               if (hist.length > 24) hist.shift();
@@ -589,6 +595,7 @@ export default function App() {
               speedBps: spd,
               downloadedBytes: st.downloadedBytes,
               sharePct: st.sharePct,
+              online: st.online,
             };
           });
         }
@@ -886,21 +893,33 @@ export default function App() {
       const active = tasksRef.current.filter((t) => t.status === "downloading");
       const aggMap = new Map<
         string,
-        { id: string; name: string; type: ReturnType<typeof parseInterfaceStatsSafely>[number]["type"]; speedBps: number; downloadedBytes: number }
+        {
+          id: string;
+          name: string;
+          type?: ReturnType<typeof parseInterfaceStatsSafely>[number]["type"];
+          speedBps: number;
+          downloadedBytes: number;
+          online?: boolean;
+        }
       >();
       for (const task of active) {
         for (const st of parseInterfaceStatsSafely(task.interfaceStatsJson)) {
-          const cur = aggMap.get(st.ip);
+          const normKey = (st.name || st.ip || "").trim().toLowerCase();
+          const cur = aggMap.get(normKey);
+          const spd = st.online === false ? 0 : st.speedBps || 0;
           if (cur) {
-            cur.speedBps += st.speedBps || 0;
+            cur.id = st.ip || cur.id;
+            cur.speedBps += spd;
             cur.downloadedBytes += st.downloadedBytes || 0;
+            cur.online = cur.online === true || st.online !== false;
           } else {
-            aggMap.set(st.ip, {
+            aggMap.set(normKey, {
               id: st.ip,
               name: st.name,
               type: st.type,
-              speedBps: st.speedBps || 0,
+              speedBps: spd,
               downloadedBytes: st.downloadedBytes || 0,
+              online: st.online,
             });
           }
         }
@@ -920,7 +939,12 @@ export default function App() {
           (a, b) => b.downloadedBytes - a.downloadedBytes
         );
         return entries.map((item) => {
-          const existing = prev.find((p) => p.id === item.id);
+          const normName = (item.name || "").trim().toLowerCase();
+          const existing = prev.find(
+            (p) =>
+              p.id === item.id ||
+              (normName && p.name && p.name.trim().toLowerCase() === normName)
+          );
           const color = getStableNetworkColor(item.name || item.id, item.type);
           const base = existing ? existing.data : Array(30).fill(0);
           const nextData = [...base.slice(-29), item.speedBps];
@@ -933,6 +957,7 @@ export default function App() {
             data: nextData,
             speedBps: item.speedBps,
             downloadedBytes: item.downloadedBytes,
+            online: item.online,
           };
         });
       });
@@ -4077,7 +4102,7 @@ export default function App() {
             isOpen={updateModalOpen}
             onClose={() => setUpdateModalOpen(false)}
             updateState={appUpdateState}
-            onStatusResolved={(hasUpd) => setHasUpdateAvailable(hasUpd)}
+            onStatusResolved={setHasUpdateAvailable}
             onStartAutoUpdate={(params) => {
               void handleStartAutoUpdate(params);
             }}

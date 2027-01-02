@@ -160,6 +160,21 @@ export const TorrentMiniWindow: React.FC<TorrentMiniWindowProps> = ({
     ? "bg-[#2563EB]"
     : "bg-[#10B981]";
 
+  const ifaceSumSpeed = useMemo(() => {
+    if (!task.interfaceStatsJson) return 0;
+    try {
+      const parsed = JSON.parse(task.interfaceStatsJson);
+      if (!Array.isArray(parsed)) return 0;
+      return parsed.reduce((sum, item) => sum + Math.max(0, Number(item?.speedBps) || 0), 0);
+    } catch {
+      return 0;
+    }
+  }, [task.interfaceStatsJson]);
+
+  const effectiveSpeedBps = isActive
+    ? Math.max(Math.max(0, Number(task.speedBps) || 0), ifaceSumSpeed)
+    : 0;
+
   const statusLabel = isFailed
     ? isAr
       ? "فشل"
@@ -173,7 +188,7 @@ export const TorrentMiniWindow: React.FC<TorrentMiniWindowProps> = ({
       ? "في الانتظار"
       : "Queued"
     : isActive
-    ? task.speedBps > 0
+    ? effectiveSpeedBps > 0 || (task.peersCount || 0) > 0
       ? isAr
         ? "جارٍ التنزيل"
         : "Downloading"
@@ -185,7 +200,7 @@ export const TorrentMiniWindow: React.FC<TorrentMiniWindowProps> = ({
     : "Complete";
 
   const speedText =
-    isActive && task.speedBps > 0 ? formatSpeed(task.speedBps) : "0 KB/s";
+    isActive && effectiveSpeedBps > 0 ? formatSpeed(effectiveSpeedBps) : "0 KB/s";
 
   const isDirty =
     activeFiles.length > 0 && !sameIndexSelection(draftSelected, committedSelected);

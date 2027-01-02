@@ -84,6 +84,7 @@ export interface InterfaceTrafficStat {
   speedBps: number;
   downloadedBytes: number;
   sharePct?: number;
+  online?: boolean;
 }
 
 export interface DownloadTask {

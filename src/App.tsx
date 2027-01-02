@@ -35,7 +35,7 @@ import {
 } from "./components/PostUpdateExtensionToast";
 import { ExtensionInstallModal } from "./components/ExtensionInstallModal";
 import {
-  getInterfaceColor,
+  getStableNetworkColor,
   isTaskFailed,
   parseInterfaceStatsSafely,
   SparkSeries,
@@ -50,6 +50,7 @@ import {
   summarizeDataUsage,
 } from "./db/realmDatabase";
 import {
+  fetchNetworkInterfaces,
   parseEnabledInterfaceIps,
   pauseDownloadTask,
   probeRemoteUrl,
@@ -336,6 +337,7 @@ export default function App() {
   const [speedHistoryMap, setSpeedHistoryMap] = useState<Record<string, number[]>>({});
   const [ifaceSpeedHistoryMap, setIfaceSpeedHistoryMap] = useState<Record<string, SparkSeries[]>>({});
   const [globalIfaceSeries, setGlobalIfaceSeries] = useState<SparkSeries[]>([]);
+  const [liveInterfaceIps, setLiveInterfaceIps] = useState<string[]>([]);
 
   // Unified Multi-Tab Mini Window state (transitions cleanly: start -> progress -> complete)
   const [miniSession, setMiniSession] = useState<MiniWindowSession>({ open: false });
@@ -569,11 +571,9 @@ export default function App() {
             continue;
           }
           const prevSeries = next[task._id] || [];
-          const usedColors = new Set<string>();
-          next[task._id] = stats.map((st, idx) => {
+          next[task._id] = stats.map((st) => {
             const existing = prevSeries.find((s) => s.id === st.ip);
-            const color = existing?.color || getInterfaceColor(idx, st.type, usedColors);
-            usedColors.add(color);
+            const color = getStableNetworkColor(st.name || st.ip, st.type);
             const hist = existing ? [...existing.data] : [0];
             const spd = task.status === "downloading" ? st.speedBps : 0;
             if (hist[hist.length - 1] !== spd || task.status === "downloading") {
@@ -916,14 +916,12 @@ export default function App() {
             data: [...s.data.slice(1), 0],
           }));
         }
-        const usedColors = new Set<string>();
         const entries = Array.from(aggMap.values()).sort(
           (a, b) => b.downloadedBytes - a.downloadedBytes
         );
-        return entries.map((item, idx) => {
+        return entries.map((item) => {
           const existing = prev.find((p) => p.id === item.id);
-          const color = existing?.color || getInterfaceColor(idx, item.type, usedColors);
-          usedColors.add(color);
+          const color = getStableNetworkColor(item.name || item.id, item.type);
           const base = existing ? existing.data : Array(30).fill(0);
           const nextData = [...base.slice(-29), item.speedBps];
           while (nextData.length < 30) nextData.unshift(0);
@@ -941,6 +939,31 @@ export default function App() {
     }, 1000);
     return () => window.clearInterval(id);
   }, []);
+
+  // Poll live active network interfaces so the topbar WAN count always reflects actual connected adapters
+  useEffect(() => {
+    let active = true;
+    const refreshLiveIfaces = async () => {
+      try {
+        const list = await fetchNetworkInterfaces();
+        if (!active) return;
+        setLiveInterfaceIps(list.map((i) => i.address));
+      } catch {
+        // ignore transient lookup failures
+      }
+    };
+    void refreshLiveIfaces();
+    const timer = window.setInterval(() => {
+      void refreshLiveIfaces();
+    }, 8000);
+    const onFocus = () => void refreshLiveIfaces();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [settings.multiWanEnabled, settings.enabledInterfaceIpsJson]);
 
   // Prime Web Audio context on first user gesture so completion chime always plays reliably
   useEffect(() => {
@@ -3469,9 +3492,14 @@ export default function App() {
     [tasks]
   );
 
-  const activeMultiWanCount = settings.multiWanEnabled
-    ? parseEnabledInterfaceIps(settings).length
-    : 0;
+  const activeMultiWanCount = useMemo(() => {
+    if (!settings.multiWanEnabled) return 0;
+    const selected = parseEnabledInterfaceIps(settings);
+    if (selected.length === 0) return 0;
+    if (liveInterfaceIps.length === 0) return 0;
+    const liveSet = new Set(liveInterfaceIps);
+    return selected.filter((ip) => liveSet.has(ip)).length;
+  }, [settings.multiWanEnabled, settings.enabledInterfaceIpsJson, liveInterfaceIps]);
 
   const handleMinimizeWindow = useCallback(() => {
     if (window.fluxRealm?.minimizeWindow) {

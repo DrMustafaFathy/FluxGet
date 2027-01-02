@@ -843,8 +843,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             {/* Two-Column Body: Vertical Sidebar + Content */}
-            <div className="flex-1 min-h-0 flex flex-col md:flex-row gap-5 px-6 pb-4 overflow-hidden">
-              <nav className="shrink-0 md:w-[210px] flex md:flex-col gap-1 overflow-x-auto md:overflow-y-auto no-scrollbar pb-1 md:pb-0">
+            <div className="flex-1 min-h-0 flex flex-col md:flex-row gap-4 px-5 pb-4 overflow-hidden">
+              <nav className="shrink-0 md:w-[168px] flex md:flex-col gap-1 overflow-x-auto md:overflow-y-auto no-scrollbar pb-1 md:pb-0">
                 {tabItems.map(({ key, label }) => {
                   const active = tab === key;
                   return (

@@ -26,6 +26,7 @@ pub struct BondedTorrentRequest {
     pub upload_limit_kbps: u64,
     pub interfaces: Vec<NetworkInterfaceInfo>,
     pub interface_limits_kbps: HashMap<String, u64>,
+    pub external_proxy_url: Option<String>,
 }
 
 fn to_nonzero_bps(kbps: u64) -> Option<NonZeroU32> {
@@ -36,16 +37,11 @@ fn to_nonzero_bps(kbps: u64) -> Option<NonZeroU32> {
     NonZeroU32::new(bps)
 }
 
-fn extract_speed_bps(val: Option<&Value>) -> u64 {
-    let Some(v) = val else { return 0 };
-    if let Some(mbps) = v.get("mbps").and_then(|x| x.as_f64()) {
-        // librqbit Speed.mbps is megabits per second (1 Mbps = 125_000 bytes/s).
-        return (mbps * 125_000.0).max(0.0).round() as u64;
-    }
-    if let Some(n) = v.as_f64() {
-        return n.max(0.0).round() as u64;
-    }
-    0
+fn sum_iface_downloaded_bytes(iface_stats: &[Value]) -> u64 {
+    iface_stats
+        .iter()
+        .filter_map(|v| v.get("downloadedBytes").and_then(|n| n.as_u64()))
+        .sum()
 }
 
 pub async fn start_bonded_torrent(
@@ -53,27 +49,37 @@ pub async fn start_bonded_torrent(
     state: Arc<AppState>,
     req: BondedTorrentRequest,
 ) -> Value {
-    let proxy = match Socks5BondProxy::start(req.interfaces.clone(), &req.interface_limits_kbps)
-        .await
-    {
-        Ok(p) => Arc::new(p),
-        Err(e) => {
-            return json!({
-                "ok": false,
-                "engine": "fallback",
-                "error": e,
-            });
+    let use_bond_proxy = !req.interfaces.is_empty() && req.external_proxy_url.is_none();
+    let proxy: Option<Arc<Socks5BondProxy>> = if use_bond_proxy {
+        match Socks5BondProxy::start(req.interfaces.clone(), &req.interface_limits_kbps).await {
+            Ok(p) => Some(Arc::new(p)),
+            Err(e) => {
+                return json!({
+                    "ok": false,
+                    "engine": "fallback",
+                    "error": e,
+                });
+            }
         }
+    } else {
+        None
     };
 
+    let active_proxy_url = proxy
+        .as_ref()
+        .map(|p| p.proxy_url())
+        .or_else(|| req.external_proxy_url.clone());
+
+    let connect_opts = active_proxy_url.map(|url| ConnectionOptions {
+        proxy_url: Some(url),
+        ..Default::default()
+    });
+
     let mut session_opts = SessionOptions {
-        disable_local_service_discovery: true,
+        disable_local_service_discovery: proxy.is_some(),
         listen: None,
         fastresume: true,
-        connect: Some(ConnectionOptions {
-            proxy_url: Some(proxy.proxy_url()),
-            ..Default::default()
-        }),
+        connect: connect_opts,
         ratelimits: LimitsConfig {
             download_bps: to_nonzero_bps(req.download_limit_kbps),
             upload_bps: to_nonzero_bps(req.upload_limit_kbps),
@@ -88,7 +94,9 @@ pub async fn start_bonded_torrent(
     let session = match Session::new_with_opts(req.resolved_dir.clone(), session_opts).await {
         Ok(s) => s,
         Err(e) => {
-            proxy.shutdown();
+            if let Some(p) = proxy.as_ref() {
+                p.shutdown();
+            }
             return json!({
                 "ok": false,
                 "engine": "fallback",
@@ -103,7 +111,7 @@ pub async fn start_bonded_torrent(
         AddTorrent::from_url(req.source_uri.clone())
     };
 
-    // UI/aria2c uses 1-based file indexes; librqbit uses 0-based indexes.
+    // UI uses 1-based file indexes; librqbit uses 0-based indexes.
     let only_files: Option<Vec<usize>> = req.selected_file_indexes_1based.and_then(|idxs| {
         let converted: Vec<usize> = idxs.into_iter().filter(|&i| i > 0).map(|i| i - 1).collect();
         if converted.is_empty() {
@@ -123,7 +131,9 @@ pub async fn start_bonded_torrent(
         Ok(resp) => match resp.into_handle() {
             Some(h) => h,
             None => {
-                proxy.shutdown();
+                if let Some(p) = proxy.as_ref() {
+                    p.shutdown();
+                }
                 let _ = session.stop().await;
                 return json!({
                     "ok": false,
@@ -133,7 +143,9 @@ pub async fn start_bonded_torrent(
             }
         },
         Err(e) => {
-            proxy.shutdown();
+            if let Some(p) = proxy.as_ref() {
+                p.shutdown();
+            }
             let _ = session.stop().await;
             return json!({
                 "ok": false,
@@ -152,17 +164,20 @@ pub async fn start_bonded_torrent(
         g.insert(req.task_id.clone(), ctrl);
     }
 
-    let bound_ifaces_json: Vec<Value> = req
-        .interfaces
-        .iter()
-        .map(|i| {
-            json!({
-                "ip": i.address,
-                "name": i.name,
-                "type": i.iface_type,
+    let bound_ifaces_json: Vec<Value> = if proxy.is_some() {
+        req.interfaces
+            .iter()
+            .map(|i| {
+                json!({
+                    "ip": i.address,
+                    "name": i.name,
+                    "type": i.iface_type,
+                })
             })
-        })
-        .collect();
+            .collect()
+    } else {
+        Vec::new()
+    };
     let first_iface_json = bound_ifaces_json.first().cloned();
 
     let tid = req.task_id.clone();
@@ -173,11 +188,14 @@ pub async fn start_bonded_torrent(
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(1));
         let mut prev_iface_bytes: HashMap<IpAddr, u64> = HashMap::new();
+        let mut prev_wire_rx_bytes: u64 = 0;
+        let mut prev_uploaded_bytes: u64 = 0;
         let mut last_tick = Instant::now();
         let mut speed_win = SpeedEtaWindow::new();
         let mut stopped_by_user = false;
         let mut finished_ok = false;
         let mut err_msg: Option<String> = None;
+        let mut saw_live_state = false;
 
         loop {
             tokio::select! {
@@ -186,7 +204,7 @@ pub async fn start_bonded_torrent(
                     break;
                 }
                 _ = ticker.tick() => {
-                    let elapsed = last_tick.elapsed().as_secs_f64().max(0.1);
+                    let elapsed = last_tick.elapsed().as_secs_f64().max(0.2);
                     last_tick = Instant::now();
 
                     let stats_val = serde_json::to_value(handle.stats()).unwrap_or(Value::Null);
@@ -211,12 +229,47 @@ pub async fn start_bonded_torrent(
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string());
 
+                    if state_str.eq_ignore_ascii_case("error") || state_err.is_some() {
+                        err_msg = state_err.or_else(|| Some("BitTorrent engine error".to_string()));
+                        break;
+                    }
+
                     let live = stats_val.get("live");
-                    let raw_speed_bps = extract_speed_bps(live.and_then(|l| l.get("download_speed")));
-                    let upload_speed_bps = extract_speed_bps(live.and_then(|l| l.get("upload_speed")));
+                    if live.is_some() || state_str.eq_ignore_ascii_case("live") {
+                        saw_live_state = true;
+                    }
+
+                    // Suppress progress/speed/usage updates during initial piece check or metadata lookup.
+                    // Prevents resumed torrents from flashing 100% and counting the full file size as data usage.
+                    let is_checking = state_str.eq_ignore_ascii_case("initializing")
+                        || tot_bytes == 0
+                        || (!saw_live_state && !is_finished);
+
+                    if is_checking {
+                        let _ = app_c.emit(
+                            "torrent:progress",
+                            json!({
+                                "taskId": tid,
+                                "checking": true,
+                                "totalBytes": tot_bytes,
+                                "speedBps": 0,
+                                "etaSeconds": 0,
+                                "peersCount": 0,
+                                "seedsCount": 0,
+                                "uploadSpeedBps": 0,
+                                "sessionDownloadedBytes": 0,
+                            }),
+                        );
+                        continue;
+                    }
+
                     let snapshot = live.and_then(|l| l.get("snapshot"));
                     let uploaded_bytes = snapshot
                         .and_then(|s| s.get("uploaded_bytes"))
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let fetched_bytes = snapshot
+                        .and_then(|s| s.get("fetched_bytes"))
                         .and_then(|v| v.as_u64())
                         .unwrap_or(0);
                     let peers = snapshot
@@ -225,21 +278,42 @@ pub async fn start_bonded_torrent(
                         .and_then(|v| v.as_u64())
                         .unwrap_or(0);
 
-                    let remaining = tot_bytes.saturating_sub(dl_bytes);
+                    let iface_stats: Vec<Value> = if let Some(ref p) = proxy_c {
+                        p.snapshot_stats(&mut prev_iface_bytes, elapsed, false)
+                    } else {
+                        Vec::new()
+                    };
+
+                    // Always compute speeds directly from real wire byte deltas (never guessing unit of Speed.mbps).
+                    let cur_wire_rx_bytes = if proxy_c.is_some() {
+                        sum_iface_downloaded_bytes(&iface_stats)
+                    } else {
+                        fetched_bytes
+                    };
+                    let delta_rx = cur_wire_rx_bytes.saturating_sub(prev_wire_rx_bytes);
+                    prev_wire_rx_bytes = prev_wire_rx_bytes.max(cur_wire_rx_bytes);
+                    let raw_speed_bps = ((delta_rx as f64) / elapsed).round().max(0.0) as u64;
+
+                    let delta_ul = uploaded_bytes.saturating_sub(prev_uploaded_bytes);
+                    prev_uploaded_bytes = prev_uploaded_bytes.max(uploaded_bytes);
+                    let upload_speed_bps = ((delta_ul as f64) / elapsed).round().max(0.0) as u64;
+
+                    let clamped_dl = if tot_bytes > 0 { dl_bytes.min(tot_bytes) } else { dl_bytes };
+                    let remaining = tot_bytes.saturating_sub(clamped_dl);
                     let (speed_bps, eta_seconds) = speed_win.push(raw_speed_bps, remaining, 0);
-                    let share_ratio = if dl_bytes > 0 {
-                        (uploaded_bytes as f64) / (dl_bytes as f64)
+                    let share_ratio = if clamped_dl > 0 {
+                        (uploaded_bytes as f64) / (clamped_dl as f64)
                     } else {
                         0.0
                     };
-
-                    let iface_stats = proxy_c.snapshot_stats(&mut prev_iface_bytes, elapsed, false);
 
                     let _ = app_c.emit(
                         "torrent:progress",
                         json!({
                             "taskId": tid,
-                            "downloadedBytes": dl_bytes,
+                            "checking": false,
+                            "downloadedBytes": clamped_dl,
+                            "sessionDownloadedBytes": prev_wire_rx_bytes,
                             "totalBytes": tot_bytes,
                             "speedBps": speed_bps,
                             "etaSeconds": eta_seconds,
@@ -252,11 +326,7 @@ pub async fn start_bonded_torrent(
                         }),
                     );
 
-                    if state_str.eq_ignore_ascii_case("error") || state_err.is_some() {
-                        err_msg = state_err.or_else(|| Some("BitTorrent engine error".to_string()));
-                        break;
-                    }
-                    if is_finished {
+                    if is_finished && saw_live_state {
                         finished_ok = true;
                         break;
                     }
@@ -264,8 +334,20 @@ pub async fn start_bonded_torrent(
             }
         }
 
-        let final_iface_stats = proxy_c.snapshot_stats(&mut prev_iface_bytes, 1.0, true);
-        proxy_c.shutdown();
+        let final_iface_stats: Vec<Value> = if let Some(ref p) = proxy_c {
+            p.snapshot_stats(&mut prev_iface_bytes, 1.0, true)
+        } else {
+            Vec::new()
+        };
+        let final_wire_rx = if proxy_c.is_some() {
+            sum_iface_downloaded_bytes(&final_iface_stats).max(prev_wire_rx_bytes)
+        } else {
+            prev_wire_rx_bytes
+        };
+
+        if let Some(ref p) = proxy_c {
+            p.shutdown();
+        }
         let _ = session.stop().await;
 
         if let Ok(mut g) = state_c.torrent_processes.lock() {
@@ -278,6 +360,7 @@ pub async fn start_bonded_torrent(
                 json!({
                     "taskId": tid,
                     "done": finished_ok,
+                    "sessionDownloadedBytes": final_wire_rx,
                     "error": if finished_ok {
                         Value::Null
                     } else {

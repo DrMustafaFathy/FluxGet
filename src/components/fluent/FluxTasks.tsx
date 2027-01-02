@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   Activity,
   ArrowDownUp,
@@ -90,9 +91,17 @@ export function FluxTasks(p: Props) {
   const [tab, setTab] = useState<MainTab>(() =>
     p.stateFilter === "complete" ? "library" : "queue"
   );
+  const [tabDirection, setTabDirection] = useState<number>(1);
   const [selectMode, setSelectMode] = useState(false);
   const [librarySort, setLibrarySort] = useState<LibrarySort>("newest");
   const [isDragOver, setIsDragOver] = useState(false);
+
+  const switchMainTab = (next: MainTab) => {
+    if (next === tab) return;
+    const baseDir = next === "library" ? 1 : -1;
+    setTabDirection(isAr ? -baseDir : baseDir);
+    setTab(next);
+  };
 
   const Chevron = isAr ? ChevronLeft : ChevronRight;
 
@@ -350,7 +359,7 @@ export function FluxTasks(p: Props) {
           <button
             type="button"
             onClick={() => {
-              setTab("queue");
+              switchMainTab("queue");
               p.onChangeStateFilter("all");
               p.onSelectCategory?.(null);
             }}
@@ -368,7 +377,7 @@ export function FluxTasks(p: Props) {
           <button
             type="button"
             onClick={() => {
-              setTab("library");
+              switchMainTab("library");
               p.onChangeStateFilter("complete");
             }}
             className={`fl-focus inline-flex items-center gap-2 h-8 px-4 rounded-full text-[13px] font-medium transition-colors cursor-pointer ${
@@ -555,14 +564,22 @@ export function FluxTasks(p: Props) {
       )}
 
       {/* Main Scroll Area */}
-      <div
-        className={`flex-1 min-h-0 overflow-y-auto px-5 pb-6 ${
-          (tab === "queue" && visibleQueueTasks.length === 0) ||
-          (tab === "library" && libraryDateGroups.length === 0)
-            ? "flex flex-col"
-            : "space-y-5"
-        }`}
-      >
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 pb-6 flex flex-col">
+        <AnimatePresence mode="wait" initial={false} custom={tabDirection}>
+          <motion.div
+            key={tab}
+            custom={tabDirection}
+            initial={{ opacity: 0, x: tabDirection * 28 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: tabDirection * -28 }}
+            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            className={
+              (tab === "queue" && visibleQueueTasks.length === 0) ||
+              (tab === "library" && libraryDateGroups.length === 0)
+                ? "flex-1 flex flex-col"
+                : "space-y-5"
+            }
+          >
         {tab === "queue" ? (
           visibleQueueTasks.length === 0 ? (
             q ? (
@@ -631,11 +648,11 @@ export function FluxTasks(p: Props) {
               .filter((g) => g.items.length > 0)
               .map((group) => (
                 <section key={group.id} className="space-y-2">
-                  <div className="flex items-center justify-between px-1">
+                  <div className="flex items-center justify-start gap-2 px-1">
                     <h3 className={`text-[12px] font-semibold tracking-wide ${group.accent}`}>
                       {group.label}
                     </h3>
-                    <span className="font-mono-tabular text-[11.5px] text-[var(--cp-on-surface-variant)]">
+                    <span className="font-mono-tabular text-[11.5px] font-medium text-[var(--cp-on-surface-variant)]">
                       {group.items.length}
                     </span>
                   </div>
@@ -718,7 +735,7 @@ export function FluxTasks(p: Props) {
                                   <span dir="ltr">
                                     {formatBytes(task.downloadedBytes)} /{" "}
                                     {formatBytes(task.totalBytes)} •{" "}
-                                    {isAr ? "متوقف مؤقتاً" : "Paused by user"}
+                                    {isAr ? "متوقف مؤقتاً" : "Paused"}
                                   </span>
                                 ) : task.status === "queued" ? (
                                   <span dir="ltr">
@@ -843,7 +860,7 @@ export function FluxTasks(p: Props) {
         ) : (
           libraryDateGroups.map((group) => (
             <section key={group.label} className="space-y-2">
-              <div className="flex items-center justify-between px-1">
+              <div className="flex items-center justify-start gap-2 px-1">
                 <h3 className="text-[12.5px] font-medium text-[var(--cp-on-surface-variant)]">
                   {group.label}
                 </h3>
@@ -927,6 +944,8 @@ export function FluxTasks(p: Props) {
             </section>
           ))
         )}
+          </motion.div>
+        </AnimatePresence>
       </div>
     </div>
   );

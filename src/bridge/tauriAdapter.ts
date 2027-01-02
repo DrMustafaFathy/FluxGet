@@ -278,7 +278,7 @@ export async function initDesktopBridge(): Promise<void> {
     startTorrentDownload: (params) =>
       invoke<{
         ok: boolean;
-        engine: "aria2c" | "librqbit" | "fallback";
+        engine: "librqbit" | "fallback";
         error?: string;
         boundInterface?: { ip: string; name: string; type: string } | null;
         boundInterfaces?: Array<{ ip: string; name: string; type: string }>;

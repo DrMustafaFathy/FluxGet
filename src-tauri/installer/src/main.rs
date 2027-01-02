@@ -294,7 +294,7 @@ fn count_running_fluxget() -> usize {
 fn kill_running_fluxget() {
     #[cfg(target_os = "windows")]
     {
-        for exe in ["FluxGet.exe", "yt-dlp.exe", "ffmpeg.exe", "deno.exe", "aria2c.exe"] {
+        for exe in ["FluxGet.exe", "yt-dlp.exe", "ffmpeg.exe", "deno.exe"] {
             let _ = hidden_cmd("taskkill.exe")
                 .args(["/IM", exe, "/F", "/T"])
                 .output();

@@ -107,9 +107,28 @@ export interface SparkSeries {
   sharePct?: number;
 }
 
+const STABLE_NET_PALETTE = ["#2563EB", "#22D3EE", "#10B981", "#F59E0B", "#F43F5E", "#38BDF8"];
 const FALLBACK_IFACE_COLORS = ["#2563EB", "#10B981", "#22D3EE", "#F59E0B", "#F43F5E"];
 
-export function getInterfaceColor(index: number, type?: NetworkInterfaceType, used?: Set<string>): string {
+/**
+ * Deterministic color assigned to a network adapter by canonical key (name/IP)
+ * so the exact same network keeps the exact same color across every chart, bar, and meter.
+ */
+export function getStableNetworkColor(key: string, _type?: NetworkInterfaceType): string {
+  const norm = (key || "").trim().toLowerCase();
+  if (!norm) return STABLE_NET_PALETTE[0];
+  let hash = 2166136261;
+  for (let i = 0; i < norm.length; i++) {
+    hash ^= norm.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return STABLE_NET_PALETTE[Math.abs(hash >>> 0) % STABLE_NET_PALETTE.length];
+}
+
+export function getInterfaceColor(index: number, type?: NetworkInterfaceType, used?: Set<string>, key?: string): string {
+  if (key) {
+    return getStableNetworkColor(key, type);
+  }
   const byType: Record<NetworkInterfaceType, string> = {
     ethernet: "#2563EB",
     wifi: "#22D3EE",
@@ -1330,10 +1349,9 @@ export function Expanded({ task, p, l }: { task: DownloadTask; p: Props; l: (typ
     }));
   })();
 
-  const usedPalette = new Set<string>();
-  const coloredIfaceStats = segDerivedStats.map((st, idx) => ({
+  const coloredIfaceStats = segDerivedStats.map((st) => ({
     ...st,
-    color: getInterfaceColor(idx, st.type, usedPalette),
+    color: getStableNetworkColor(st.name || st.ip, st.type),
   }));
 
   const enabledMultiIps = p.settings?.multiWanEnabled
@@ -1357,21 +1375,21 @@ export function Expanded({ task, p, l }: { task: DownloadTask; p: Props; l: (typ
     });
     if (p.settings?.multiWanEnabled) {
       const enabledSet = new Set(enabledMultiIps);
-      multiIfaces.forEach((iface, idx) => {
+      multiIfaces.forEach((iface) => {
         if ((enabledSet.size === 0 || enabledSet.has(iface.address)) && !byIp.has(iface.address)) {
           byIp.set(iface.address, {
             ip: iface.address,
             name: iface.name || iface.address,
-            color: getInterfaceColor(byIp.size + idx, iface.type, paletteUsed),
+            color: getStableNetworkColor(iface.name || iface.address, iface.type),
           });
         }
       });
-      enabledMultiIps.forEach((ip, idx) => {
+      enabledMultiIps.forEach((ip) => {
         if (!byIp.has(ip)) {
           byIp.set(ip, {
             ip,
             name: ip,
-            color: getInterfaceColor(byIp.size + idx, "other", paletteUsed),
+            color: getStableNetworkColor(ip, "other"),
           });
         }
       });

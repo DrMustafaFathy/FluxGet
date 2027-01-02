@@ -121,7 +121,7 @@ jobs:
           Pop-Location
           npx tauri icon "$outPng" -o "src-tauri/icons"
 
-      - name: Bundle pinned yt-dlp.exe, ffmpeg.exe, deno.exe, aria2c.exe & Browser Extension into src-tauri/resources
+      - name: Bundle pinned yt-dlp.exe, ffmpeg.exe, deno.exe & Browser Extension into src-tauri/resources
         shell: pwsh
         run: |
           $ProgressPreference = 'SilentlyContinue'
@@ -176,18 +176,6 @@ jobs:
           if (-not $denoExe) { throw "deno.exe not found inside archive" }
           Copy-Item -Path $denoExe.FullName -Destination "$binDir/deno.exe" -Force
           Remove-Item -Path "deno.zip", "deno-tmp" -Recurse -Force
-
-          $aria2Tag = "release-1.37.0"
-          $aria2Asset = "aria2-1.37.0-win-64bit-build1.zip"
-          $aria2Sha256 = "67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288"
-          Write-Host "Downloading aria2c.exe ($aria2Tag)..."
-          Invoke-WebRequest -Uri "https://github.com/aria2/aria2/releases/download/$aria2Tag/$aria2Asset" -OutFile "aria2.zip"
-          Verify-FileSha256 -Path "aria2.zip" -ExpectedSha256 $aria2Sha256 -Label $aria2Asset
-          Expand-Archive -Path "aria2.zip" -DestinationPath "aria2-tmp" -Force
-          $ariaExe = Get-ChildItem -Path "aria2-tmp" -Filter "aria2c.exe" -Recurse | Select-Object -First 1
-          if (-not $ariaExe) { throw "aria2c.exe not found inside archive" }
-          Copy-Item -Path $ariaExe.FullName -Destination "$binDir/aria2c.exe" -Force
-          Remove-Item -Path "aria2.zip", "aria2-tmp" -Recurse -Force
 
           Remove-Item -Path "src-tauri/resources/browser-extension" -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item -Path "browser-extension" -Destination "src-tauri/resources/browser-extension" -Recurse -Force

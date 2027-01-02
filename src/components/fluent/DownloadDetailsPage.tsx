@@ -30,7 +30,7 @@ import {
 } from "../../utils/formatters";
 import { TorrentFileTreePicker } from "../TorrentFileTree";
 import { SmoothTelemetryChart, type BezierSeries } from "./SmoothTelemetryChart";
-import type { SparkSeries } from "./FluentTransfers";
+import { getStableNetworkColor, type SparkSeries } from "./FluentTransfers";
 
 interface DownloadDetailsPageProps {
   locale: Locale;
@@ -146,15 +146,10 @@ export const DownloadDetailsPage: React.FC<DownloadDetailsPageProps> = ({
 
   const chartSeries: BezierSeries[] = useMemo(() => {
     if (ifaceSeries && ifaceSeries.length > 0) {
-      const palette = [
-        "var(--cp-series-primary)",
-        "var(--cp-series-secondary)",
-        "var(--cp-series-tertiary)",
-      ];
-      return ifaceSeries.slice(0, 3).map((s, idx) => ({
+      return ifaceSeries.slice(0, 4).map((s, idx) => ({
         id: s.id || `iface-${idx}`,
         name: s.name || `Link ${idx + 1}`,
-        color: s.color || palette[idx % palette.length],
+        color: s.color || getStableNetworkColor(s.name || s.id, s.type),
         data: s.data && s.data.length > 0 ? s.data : [0],
         speedBps: s.speedBps ?? s.data?.[s.data.length - 1] ?? 0,
       }));

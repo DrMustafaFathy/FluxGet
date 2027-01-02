@@ -3861,16 +3861,6 @@ pub async fn start_torrent_download_cmd(
             "error": crate::blocklist::BLOCKED_ADULT_ERROR
         });
     }
-    let aria_bin = match resolve_bundled_binary(&app, "aria2c") {
-        Ok(p) => p,
-        Err(err) => {
-            return json!({
-                "ok": false,
-                "engine": "fallback",
-                "error": err
-            });
-        }
-    };
 
     let task_save_dir = PathBuf::from(&params.save_dir);
     let parent_dir = params
@@ -4555,7 +4545,8 @@ pub async fn torrent_fetch_metadata_cmd(
         return json!({ "ok": false, "error": "Too many redirects" });
     }
 
-    // 2. Magnet URI metadata fetch via aria2c (with local torrent-meta disk cache)
+    // 2. Magnet URI metadata lookup from local torrent-meta disk cache (aria2c removed;
+    //    uncached magnet metadata is fetched automatically when starting the download with librqbit).
     let Some(info_hash_hex) = extract_magnet_info_hash_hex(&trimmed) else {
         return json!({ "ok": false, "error": "Invalid magnet infoHash" });
     };
@@ -4577,59 +4568,9 @@ pub async fn torrent_fetch_metadata_cmd(
         }
     }
 
-    let aria_bin = match resolve_bundled_binary(&app, "aria2c") {
-        Ok(p) => p,
-        Err(err) => {
-            return json!({ "ok": false, "error": err });
-        }
-    };
-
-    let mut args = vec![
-        "--bt-metadata-only=true".into(),
-        "--bt-save-metadata=true".into(),
-        "--bt-stop-timeout=22".into(),
-        "--enable-dht=true".into(),
-        "--bt-enable-lpd=true".into(),
-        "--seed-time=0".into(),
-        "--dir".into(),
-        meta_cache_dir.to_string_lossy().to_string(),
-    ];
-    if let Ok(cfg) = state.proxy_config.lock() {
-        if let Some(proxy_url) = get_proxy_url(&cfg) {
-            args.push("--all-proxy".into());
-            args.push(proxy_url);
-        }
-    }
-    if trimmed.starts_with('-') {
-        return json!({ "ok": false, "error": "Invalid magnet URI" });
-    }
-    args.push("--".into());
-    args.push(trimmed);
-
-    let mut cmd = Command::new(&aria_bin);
-    cmd.args(&args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    hide_tokio_cmd_window(&mut cmd);
-
-    let _ = tokio::time::timeout(Duration::from_secs(26), cmd.output()).await;
-
-    if cached_meta_file.exists() {
-        if let Ok(bytes) = std::fs::read(&cached_meta_file) {
-            if bytes.starts_with(b"d") {
-                return json!({
-                    "ok": true,
-                    "infoHash": info_hash_hex,
-                    "torrentBase64": base64::engine::general_purpose::STANDARD.encode(&bytes),
-                });
-            }
-        }
-    }
-
     json!({
         "ok": false,
-        "error": "Could not retrieve torrent file tree from peers/DHT yet"
+        "error": "Magnet metadata is not cached yet; start the download directly with the built-in BitTorrent engine"
     })
 }
 

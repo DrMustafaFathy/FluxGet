@@ -14,7 +14,7 @@ import {
   Locale,
 } from "../../types/app";
 import { formatBytes, formatSpeed } from "../../utils/formatters";
-import { getInterfaceColor, Spark, SparkSeries } from "./FluentTransfers";
+import { getStableNetworkColor, Spark, SparkSeries } from "./FluentTransfers";
 
 export const TELEMETRY_WIDGET_WIDTH = 264;
 
@@ -121,7 +121,6 @@ export function TelemetryWidget({
     1,
     usageTab === "today" ? todayBytes : monthBytes
   );
-  const usedColors = new Set<string>();
   const activeIfaces = (ifaceSeries || []).filter(
     (s) => (s.speedBps ?? 0) > 0 || (s.downloadedBytes ?? 0) > 0
   );
@@ -292,13 +291,11 @@ export function TelemetryWidget({
                   </div>
                 ) : (
                   <div className="space-y-1.5 max-h-48 overflow-y-auto fl-telemetry-scroll pe-0.5">
-                    {activeList.map((net, idx) => {
-                      const color = getInterfaceColor(
-                        idx,
-                        net.type === "default" ? "other" : net.type,
-                        usedColors
+                    {activeList.map((net) => {
+                      const color = getStableNetworkColor(
+                        net.name || net.ip || net.id,
+                        net.type === "default" ? "other" : net.type
                       );
-                      usedColors.add(color);
                       const pct = Math.max(
                         2,
                         Math.min(100, Math.round((net.bytes / activeTotal) * 100))

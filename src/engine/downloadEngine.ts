@@ -542,7 +542,7 @@ export async function startOrResumeDownloadTask(
         boundInterfaceIps: activeInterfaces.map((i) => i.address),
         interfaceLimitsKbps: effectiveIfaceLimits,
       });
-      if (started.ok && (started.engine === "aria2c" || started.engine === "librqbit")) {
+      if (started.ok && started.engine === "librqbit") {
         const torrentFallbackNet: NetworkTarget = started.boundInterface
           ? {
               id: started.boundInterface.ip,
@@ -830,6 +830,62 @@ function runElectronTorrentTracker(task: DownloadTask, fallbackNet: NetworkTarge
   let queuedTorrent: TorrentEv | null = null;
   let terminalTorrent: TorrentEv | null = null;
 
+  // Session-local wire byte counters: librqbit/socks5_bond always start at 0 on each resume.
+  let lastSessionWireBytes = 0;
+  const lastSessionIfaceBytes = new Map<string, number>();
+
+  const recordTorrentSessionUsage = (
+    sessionWireBytes: number | undefined,
+    ifaceStats: InterfaceTrafficStat[] | undefined
+  ) => {
+    const deltas: DataUsageDeltaInput[] = [];
+    let attributedFromIfaces = 0;
+
+    if (ifaceStats && ifaceStats.length > 0) {
+      const curTotals = new Map<string, { target: NetworkTarget; bytes: number }>();
+      for (const s of ifaceStats) {
+        if (!s || typeof s.downloadedBytes !== "number") continue;
+        const nType: DataUsageNetworkType = s.type || "other";
+        const nName = s.name || s.ip || "Network";
+        const key = networkKeyFor(nType, nName);
+        const prevEntry = curTotals.get(key);
+        if (prevEntry) {
+          prevEntry.bytes += Math.max(0, s.downloadedBytes);
+        } else {
+          curTotals.set(key, {
+            target: { id: key, name: nName, type: nType, ip: s.ip },
+            bytes: Math.max(0, s.downloadedBytes),
+          });
+        }
+      }
+      for (const [key, cur] of curTotals) {
+        const old = lastSessionIfaceBytes.get(key) || 0;
+        const d = Math.max(0, cur.bytes - old);
+        if (cur.bytes > old) lastSessionIfaceBytes.set(key, cur.bytes);
+        if (d > 0) {
+          attributedFromIfaces += d;
+          deltas.push({ ...cur.target, bytes: d });
+        }
+      }
+    }
+
+    if (typeof sessionWireBytes === "number" && sessionWireBytes >= 0) {
+      const wireDelta = Math.max(0, sessionWireBytes - lastSessionWireBytes);
+      if (sessionWireBytes > lastSessionWireBytes) {
+        lastSessionWireBytes = sessionWireBytes;
+      }
+      if (deltas.length === 0 && wireDelta > 0) {
+        deltas.push({ ...fallbackNet, bytes: wireDelta });
+      } else if (wireDelta > attributedFromIfaces) {
+        deltas.push({ ...fallbackNet, bytes: wireDelta - attributedFromIfaces });
+      }
+    }
+
+    if (deltas.length > 0) {
+      queueDataUsageDelta(deltas);
+    }
+  };
+
   const processTorrentEvent = async (ev: TorrentEv) => {
     if (runner.aborted) return;
     const allTasks = await realmDb.objects<DownloadTask>("DownloadTask");
@@ -839,7 +895,7 @@ function runElectronTorrentTracker(task: DownloadTask, fallbackNet: NetworkTarge
       runner.aborted = true;
       runner.unsubTorrent?.();
       activeRunners.delete(task._id);
-      recordUsageProgress(task._id, latest.totalBytes, ev.interfaceStats, fallbackNet);
+      recordTorrentSessionUsage(ev.sessionDownloadedBytes, ev.interfaceStats);
       clearUsageBaseline(task._id);
       void flushPendingDataUsage();
       const segs: SegmentProgress[] = parseSegmentsJsonSafely(latest.segmentsJson).map((s) => ({
@@ -880,12 +936,32 @@ function runElectronTorrentTracker(task: DownloadTask, fallbackNet: NetworkTarge
       return;
     }
 
+    // Ignore initial piece-check / metadata lookup ticks so resumed torrents never flash 100%
+    // or double-count existing bytes in Data Usage.
+    if (ev.checking) {
+      return;
+    }
+
     const total = ev.totalBytes > 0 ? ev.totalBytes : latest.totalBytes;
-    const clampedDl = total > 0 ? Math.min(total, ev.downloadedBytes) : ev.downloadedBytes;
-    recordUsageProgress(task._id, clampedDl, ev.interfaceStats, fallbackNet);
-    const ratio = total > 0 ? Math.min(1, ev.downloadedBytes / total) : 0;
+    const rawDl = Math.max(0, ev.downloadedBytes || 0);
+    const prevDl = Math.max(0, latest.downloadedBytes || 0);
+    const looksLikeFullFileFlash =
+      total > 0 &&
+      rawDl >= total &&
+      prevDl < total * 0.9 &&
+      ev.speedBps === 0 &&
+      (ev.sessionDownloadedBytes ?? 0) === 0;
+    const clampedDl = looksLikeFullFileFlash
+      ? prevDl
+      : total > 0
+      ? Math.min(total, rawDl)
+      : rawDl;
+
+    recordTorrentSessionUsage(ev.sessionDownloadedBytes, ev.interfaceStats);
+
+    const ratio = total > 0 ? Math.min(1, clampedDl / total) : 0;
     const segs = buildInitialSegments(total, latest.connections, ratio);
-    const remaining = Math.max(0, total - ev.downloadedBytes);
+    const remaining = Math.max(0, total - clampedDl);
     const stableEta =
       typeof ev.etaSeconds === "number"
         ? ev.etaSeconds

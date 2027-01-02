@@ -24,7 +24,7 @@ import {
   NetworkInterfaceType,
 } from "../../types/app";
 import { formatBytes, formatSpeed } from "../../utils/formatters";
-import type { SparkSeries } from "./FluentTransfers";
+import { getStableNetworkColor, type SparkSeries } from "./FluentTransfers";
 import { SmoothTelemetryChart, type BezierSeries } from "./SmoothTelemetryChart";
 
 interface NetworkBondingViewProps {
@@ -312,15 +312,10 @@ export const NetworkBondingView: React.FC<NetworkBondingViewProps> = ({
   };
 
   const chartSeries: BezierSeries[] = useMemo(() => {
-    const palette = [
-      "var(--cp-series-primary)",
-      "var(--cp-series-secondary)",
-      "var(--cp-series-tertiary)",
-    ];
-    return ifaceSeries.slice(0, 3).map((s, idx) => ({
+    return ifaceSeries.slice(0, 4).map((s, idx) => ({
       id: s.id || `link-${idx}`,
       name: s.name || `Link ${idx + 1}`,
-      color: palette[idx % palette.length],
+      color: s.color || getStableNetworkColor(s.name || s.id, s.type),
       data: s.data && s.data.length > 0 ? s.data : [0],
       speedBps: s.speedBps ?? s.data?.[s.data.length - 1] ?? 0,
     }));
@@ -628,8 +623,8 @@ export const NetworkBondingView: React.FC<NetworkBondingViewProps> = ({
           {/* BitTorrent Multi-WAN behavior note */}
           <p className="text-[11.5px] leading-relaxed text-[var(--cp-on-surface-variant)] px-1">
             {isAr
-              ? "ملاحظة حول التورنت: عند تحديد كرتي شبكة أو أكثر (بدون بروكسي خارجي)، يستخدم FluxGet محرك librqbit المدمج لتوزيع اتصالات الـ Peers على جميع الكروت النشطة مع قياس الاستهلاك وحد السرعة لكل كرت على حدة. وعند تحديد كرت واحد فقط يعود لمحرك aria2c."
-              : "BitTorrent note: When 2+ adapters are selected (without an external proxy), FluxGet uses the built-in librqbit engine to distribute peer TCP connections across all active adapters with per-adapter speed limits and live usage stats. Single-adapter torrents continue using aria2c."}
+              ? "ملاحظة حول التورنت: يعتمد FluxGet الآن بالكامل على محرك librqbit المدمج لجميع تحميلات التورنت، مع توزيع اتصالات الـ Peers على الكروت النشطة وقياس الاستهلاك والسرعة لكل كرت بدقة."
+              : "BitTorrent note: FluxGet now uses the built-in librqbit engine exclusively for all torrent downloads, distributing peer TCP connections across active adapters with exact per-adapter speed limits and usage stats."}
           </p>
         </section>
 
@@ -691,10 +686,12 @@ export const NetworkBondingView: React.FC<NetworkBondingViewProps> = ({
 
             {dataUsage.todayNetworks.length > 0 && (
               <div className="space-y-2.5">
-                {dataUsage.todayNetworks.map((net, idx) => {
+                {dataUsage.todayNetworks.map((net) => {
                   const pct = Math.min(100, Math.max(2, (net.bytes / totalTodayNetBytes) * 100));
-                  const barColor =
-                    idx % 2 === 0 ? "var(--cp-series-primary)" : "var(--cp-series-secondary)";
+                  const barColor = getStableNetworkColor(
+                    net.name || net.ip || net.id,
+                    net.type === "default" ? "other" : net.type
+                  );
                   const live =
                     ifaceSeries.find(
                       (s) => s.id === net.ip || s.name.toLowerCase() === net.name.toLowerCase()

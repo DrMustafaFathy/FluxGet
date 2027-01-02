@@ -1608,49 +1608,111 @@ function positionBarOutsideVideo(video, bar) {
   const defaultW = styleMode === "watermark" ? 32 : 152;
   const defaultH = styleMode === "watermark" ? 32 : 26;
 
-  // Measure preliminary height so we can decide if the bar's fixed spot overlaps the video frame (Download Bar only)
-  const videoDocTop = playerRect.top + (window.scrollY || window.pageYOffset || 0);
-  if (isTabMode) {
-    const prelimH = bar.__getSurfaceSize?.().height || bar.offsetHeight || defaultH;
-    const isAboveExternal = videoDocTop >= prelimH;
-    bar.__applyAppearance?.({
-      mode: styleMode,
-      isDark,
-      inward: !isAboveExternal,
-      corner: effectiveCorner,
-    });
-  } else {
-    bar.__applyAppearance?.({
-      mode: styleMode,
-      isDark,
-      inward: true,
-      corner: effectiveCorner,
-    });
-  }
+  // Apply appearance once to measure accurate surface dimensions
+  const isTabModeEarly = isTabMode;
+  bar.__applyAppearance?.({
+    mode: styleMode,
+    isDark,
+    inward: !isTabModeEarly,
+    corner: effectiveCorner,
+  });
 
-  const barWidth = bar.__getSurfaceSize?.().width || bar.offsetWidth || defaultW;
-  const barHeight = bar.__getSurfaceSize?.().height || bar.offsetHeight || defaultH;
+  let barWidth = bar.__getSurfaceSize?.().width || bar.offsetWidth || defaultW;
+  let barHeight = bar.__getSurfaceSize?.().height || bar.offsetHeight || defaultH;
 
   let rawTop = 0;
   let rawLeft = 0;
   let clipTargetRect = visibleRect;
+  let tabPlacement = "above";
 
   if (isTabMode) {
-    const scrollY = window.scrollY || window.pageYOffset || 0;
-    // Fixed in document space directly above the video (if the page itself has < barHeight space above the video,
-    // shift down only by the missing pixels at scroll=0, then scroll away naturally without sliding down the video).
-    const barDocTop = Math.max(0, videoDocTop - barHeight);
-    rawTop = barDocTop - scrollY;
     rawLeft =
       effectiveCorner === "right"
         ? playerRect.right - barWidth
         : playerRect.left;
-    clipTargetRect = {
-      left: Math.max(0, Math.min(playerRect.left, visibleRect.left)),
-      top: 0,
-      right: Math.min(window.innerWidth, Math.max(playerRect.right, visibleRect.right)),
-      bottom: Math.max(playerRect.top, visibleRect.bottom),
+
+    // Sample unoccluded vertical height directly adjacent to the player frame (never overlapping sticky bars/headers)
+    const measureAdjacentClearance = (direction) => {
+      const maxCheck = barHeight + 28;
+      const sampleXs = [
+        rawLeft + Math.min(8, barWidth * 0.2),
+        rawLeft + barWidth * 0.5,
+        rawLeft + Math.max(barWidth - 8, barWidth * 0.8),
+      ];
+      let clearPx = 0;
+      const step = 4;
+      for (let d = step; d <= maxCheck; d += step) {
+        const py =
+          direction === "above"
+            ? playerRect.top - d + step * 0.5
+            : playerRect.bottom + d - step * 0.5;
+        if (py < 2 || py > window.innerHeight - 2) break;
+        let blocked = false;
+        for (let i = 0; i < sampleXs.length; i++) {
+          const px = Math.max(2, Math.min(window.innerWidth - 2, sampleXs[i]));
+          const res = findExternalOccluderAtPoint(px, py, video, playerEl, playerRect);
+          if (res.occluded) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) break;
+        clearPx = d;
+      }
+      return clearPx;
     };
+
+    const aboveClear = measureAdjacentClearance("above");
+    const belowClear = measureAdjacentClearance("below");
+    const fitsAbove = aboveClear >= barHeight;
+    const fitsBelow = belowClear >= barHeight;
+
+    if (fitsAbove || fitsBelow) {
+      // Choose the side with the wider clear strip adjacent to the video frame (prefer above on tie).
+      if (fitsAbove && (!fitsBelow || aboveClear >= belowClear)) {
+        tabPlacement = "above";
+        rawTop = playerRect.top - barHeight;
+        clipTargetRect = {
+          left: Math.max(0, Math.min(playerRect.left, visibleRect.left)),
+          top: 0,
+          right: Math.min(window.innerWidth, Math.max(playerRect.right, visibleRect.right)),
+          bottom: Math.min(window.innerHeight, Math.max(playerRect.top, visibleRect.bottom)),
+        };
+      } else {
+        tabPlacement = "below";
+        rawTop = playerRect.bottom;
+        clipTargetRect = {
+          left: Math.max(0, Math.min(playerRect.left, visibleRect.left)),
+          top: Math.max(0, Math.min(playerRect.top, visibleRect.top)),
+          right: Math.min(window.innerWidth, Math.max(playerRect.right, visibleRect.right)),
+          bottom: window.innerHeight,
+        };
+      }
+      bar.__applyAppearance?.({
+        mode: styleMode,
+        isDark,
+        inward: false,
+        corner: effectiveCorner,
+      });
+    } else {
+      // Neither side directly outside the frame has room: fall back to the exact corner overlay position.
+      tabPlacement = "overlay";
+      bar.__applyAppearance?.({
+        mode: styleMode,
+        isDark,
+        inward: true,
+        corner: effectiveCorner,
+      });
+      barWidth = bar.__getSurfaceSize?.().width || bar.offsetWidth || defaultW;
+      barHeight = bar.__getSurfaceSize?.().height || bar.offsetHeight || defaultH;
+      const topOffset = playerRect.height * 0.05;
+      const sideOffset = playerRect.width * 0.04;
+      rawTop = playerRect.top + topOffset;
+      rawLeft =
+        effectiveCorner === "right"
+          ? playerRect.right - sideOffset - barWidth
+          : playerRect.left + sideOffset;
+    }
   } else {
     // Corner watermark: strictly locked to video player's own corner coordinates (unchanged)
     const topOffset = playerRect.height * 0.05;
@@ -1690,7 +1752,18 @@ function positionBarOutsideVideo(video, bar) {
   );
 
   if (menu) {
-    menu.style.top = `${barHeight + (isTabMode ? 4 : 6)}px`;
+    const openUpward =
+      isTabMode &&
+      tabPlacement === "below" &&
+      rawTop + barHeight + 220 > window.innerHeight &&
+      rawTop > 220;
+    if (openUpward) {
+      menu.style.top = "auto";
+      menu.style.bottom = `${barHeight + 4}px`;
+    } else {
+      menu.style.bottom = "auto";
+      menu.style.top = `${barHeight + (isTabMode ? 4 : 6)}px`;
+    }
     if (effectiveCorner === "right") {
       menu.style.right = "0";
       menu.style.left = "auto";

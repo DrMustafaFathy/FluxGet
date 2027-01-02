@@ -5774,6 +5774,9 @@ pub fn run() {
             handle_cli_launch_args(app.handle(), &app_state, &launch_args, true);
 
             if let Some(window) = app.get_webview_window("main") {
+                if let Some(icon) = app.default_window_icon() {
+                    let _ = window.set_icon(icon.clone());
+                }
                 apply_window_vibrancy(&window, app_state.popup_theme_dark.load(Ordering::Relaxed));
                 if !startup_background {
                     present_main_window(app.handle());

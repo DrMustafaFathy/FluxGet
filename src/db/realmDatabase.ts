@@ -322,6 +322,8 @@ declare global {
           speedBps?: number;
           etaSeconds?: number;
           segments?: SegmentProgress[];
+          checking?: boolean;
+          sessionDownloadedBytes?: number;
           interfaceStats?: InterfaceTrafficStat[];
           done?: boolean;
           savePath?: string;
@@ -414,7 +416,7 @@ declare global {
         interfaceLimitsKbps?: Record<string, number>;
       }) => Promise<{
         ok: boolean;
-        engine: "aria2c" | "librqbit" | "fallback";
+        engine: "librqbit" | "fallback";
         error?: string;
         boundInterface?: { ip: string; name: string; type: string } | null;
         boundInterfaces?: Array<{ ip: string; name: string; type: string }>;
